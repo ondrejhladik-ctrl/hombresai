@@ -1,32 +1,32 @@
-21.12.2026 #244
+22.12.2026 #245
 země|měna|množství|kód|kurz
-Austrálie|dolar|1|AUD|14,829
-Brazílie|real|1|BRL|4,032
-Čína|žen-min-pi|1|CNY|3,412
-Dánsko|koruna|1|DKK|3,276
-EMU|euro|1|EUR|24,490
-Filipíny|peso|100|PHP|35,587
-Hongkong|dolar|1|HKD|2,921
-Indie|rupie|100|INR|24,763
-Indonesie|rupie|1000|IDR|1,244
-Island|koruna|100|ISK|17,981
-Izrael|nový šekel|1|ILS|6,879
-Japonsko|jen|100|JPY|14,153
-Jižní Afrika|rand|1|ZAR|1,290
-Kanada|dolar|1|CAD|15,868
-Korejská republika|won|100|KRW|1,715
-Maďarsko|forint|100|HUF|6,705
-Malajsie|ringgit|1|MYR|5,463
-Mexiko|peso|1|MXN|1,145
-MMF|ZPČ|1|XDR|30,405
-Norsko|koruna|1|NOK|2,299
-Nový Zéland|dolar|1|NZD|12,274
-Polsko|zlotý|1|PLN|5,532
-Rumunsko|leu|1|RON|4,579
-Singapur|dolar|1|SGD|17,577
-Švédsko|koruna|1|SEK|2,178
-Švýcarsko|frank|1|CHF|26,398
-Thajsko|baht|100|THB|66,945
-Turecko|lira|100|TRY|44,468
-USA|dolar|1|USD|22,875
-Velká Británie|libra|1|GBP|29,247
+Austrálie|dolar|1|AUD|14,846
+Brazílie|real|1|BRL|4,025
+Čína|žen-min-pi|1|CNY|3,408
+Dánsko|koruna|1|DKK|3,269
+EMU|euro|1|EUR|24,435
+Filipíny|peso|100|PHP|35,607
+Hongkong|dolar|1|HKD|2,917
+Indie|rupie|100|INR|24,628
+Indonesie|rupie|1000|IDR|1,240
+Island|koruna|100|ISK|17,967
+Izrael|nový šekel|1|ILS|6,820
+Japonsko|jen|100|JPY|14,135
+Jižní Afrika|rand|1|ZAR|1,280
+Kanada|dolar|1|CAD|15,920
+Korejská republika|won|100|KRW|1,707
+Maďarsko|forint|100|HUF|6,668
+Malajsie|ringgit|1|MYR|5,473
+Mexiko|peso|1|MXN|1,142
+MMF|ZPČ|1|XDR|30,369
+Norsko|koruna|1|NOK|2,302
+Nový Zéland|dolar|1|NZD|12,295
+Polsko|zlotý|1|PLN|5,512
+Rumunsko|leu|1|RON|4,568
+Singapur|dolar|1|SGD|17,567
+Švédsko|koruna|1|SEK|2,171
+Švýcarsko|frank|1|CHF|26,428
+Thajsko|baht|100|THB|67,038
+Turecko|lira|100|TRY|44,404
+USA|dolar|1|USD|22,854
+Velká Británie|libra|1|GBP|29,229
