@@ -27,6 +27,7 @@ const LEGACY_OUTPUT_DIR = path.join(ROOT, 'output');
 // Config, history and cache live in the user profile, outside OneDrive.
 // The app used to be called myhighsfield – its data folder is renamed on the first start.
 const DATA_DIR = (() => {
+  if (process.env.HOMBRESAI_DATA_DIR) return path.resolve(process.env.HOMBRESAI_DATA_DIR); // a separate data folder (tests)
   const dir = path.join(os.homedir(), '.hombresai');
   const legacy = path.join(os.homedir(), '.myhighsfield');
   if (!fs.existsSync(dir) && fs.existsSync(legacy)) {
@@ -237,6 +238,18 @@ const MIME_BY_EXT = {
   m4v: 'video/mp4',
   webm: 'video/webm',
   mov: 'video/quicktime',
+  // website files (Web studio previews)
+  htm: 'text/html; charset=utf-8',
+  mjs: 'text/javascript; charset=utf-8',
+  xml: 'application/xml; charset=utf-8',
+  webmanifest: 'application/manifest+json; charset=utf-8',
+  map: 'application/json; charset=utf-8',
+  md: 'text/markdown; charset=utf-8',
+  woff: 'font/woff',
+  woff2: 'font/woff2',
+  ttf: 'font/ttf',
+  otf: 'font/otf',
+  pdf: 'application/pdf',
 };
 const EXT_BY_MIME = {
   'image/png': 'png',
@@ -249,7 +262,8 @@ const EXT_BY_MIME = {
   'image/heif': 'heif',
 };
 
-const CSP = "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+// frame-src: the Web studio previews a website on its own address (<site>.localhost:<port>)
+const CSP = "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-src 'self' http://*.localhost:*; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -2349,7 +2363,8 @@ async function handleNodesRun(body) {
   const graph = await resolveGraph(body);
   const outputs = NodesCore.outputNodes(graph);
   const node = body.target ? graph.nodes.find(n => n.id === body.target) : outputs.find(n => NodesCore.NODE_TYPES[n.type].output === graph.kind) || outputs[0];
-  if (!node || !NodesCore.NODE_TYPES[node.type]?.output) throw httpError(400, 'The graph has no Generate image or Generate video node.');
+  if (!node || !NodesCore.NODE_TYPES[node.type]?.output) throw httpError(400, 'The graph has no Generate image, Generate video or Build website node.');
+  if (NodesCore.NODE_TYPES[node.type].output === 'site') return runSiteNode(graph, node);
   const opts = compileOptions(body);
   if (NodesCore.NODE_TYPES[node.type].output === 'video') {
     if (typeof runVideoNode !== 'function') throw httpError(501, 'Video generation isn’t available yet.');
@@ -3809,10 +3824,1432 @@ async function runVideoNode(graph, node, opts) {
   });
 }
 
+// ── Web studio ──────────────────────────────────────────────────────────────
+// Websites built by AI. A site is a folder ~/.hombresai/sites/<id>/: site.json (the brief and settings), www/ (the
+// website itself – what gets deployed), .build/ (what the AI coder was given) and onesto/ (exported page schemas).
+// Pictures come from the image models (the browser turns them into WebP); the code from an AI coder: Claude Code or
+// Codex on this computer (they edit the files themselves, confined to www/), or Gemini / a free model through their
+// APIs (the server writes the files they return). The preview runs on the site's own address
+// (<id>.localhost:<port>), so a site's scripts can never reach the app's API.
+
+const SITES_DIR = path.join(DATA_DIR, 'sites');
+const WEB_SKILLS_DIR = path.join(ROOT, 'web-skills');
+const SITE_KIT_DIR = path.join(ROOT, 'site-kit');
+const IS_WEB = os.homedir() === '/home/web'; // the browser-only version (web/): no programs to start, no folders to open
+const SITE_ID_RE = /^s[a-z0-9]{6,30}$/;
+const SITE_TEXT_EXT = new Set(['html', 'htm', 'css', 'js', 'mjs', 'json', 'txt', 'xml', 'svg', 'md', 'webmanifest', 'map', 'csv']);
+const SITE_TEXT_NAMES = new Set(['_headers', '_redirects', 'CNAME', '.htaccess']);
+const SITE_BINARY_EXT = new Set(['png', 'jpg', 'jpeg', 'webp', 'avif', 'gif', 'ico', 'mp4', 'webm', 'woff', 'woff2', 'ttf', 'otf', 'pdf']);
+const SITE_API_FILE_RE = /^(?:[\w-]+\/)*(?:[\w.-]+\.(?:html|css|js|json|xml|txt|svg|webmanifest)|_headers|_redirects|CNAME)$/;
+const SITE_MAX_FILES = 800;
+const SITE_MAX_FILE_BYTES = 25 * 1024 * 1024;
+const SITE_MAX_TEXT_BYTES = 3 * 1024 * 1024;
+const SITE_JOB_TIMEOUT_MS = 45 * 60 * 1000;
+const SITE_RATIOS = ['1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9'];
+const WEB_LANGS = Object.fromEntries(NodesCore.SITE_LANGS.map(l => [l.id, l.label]));
+const WEB_STYLES = Object.fromEntries(NodesCore.SITE_STYLES.map(s => [s.id, s.label]));
+const WEB_MOTION = {
+  none: 'none – a calm, static page (hover states only)',
+  subtle: 'subtle – quick reveals on scroll and refined hover states',
+  rich: 'rich – expressive, scroll-driven motion and transitions (all of it off under reduced motion)',
+};
+const WEB_CLI = {
+  claude: { bin: 'claude', label: 'Claude Code', install: 'npm install -g @anthropic-ai/claude-code', models: [['', 'Default model'], ['fable', 'Fable'], ['opus', 'Opus'], ['sonnet', 'Sonnet'], ['haiku', 'Haiku']] },
+  codex: { bin: 'codex', label: 'Codex CLI', install: 'npm install -g @openai/codex', models: [['', 'Default model']] },
+};
+const WEB_GEMINI_MODELS = [['gemini-pro-latest', 'Gemini Pro – best'], ['gemini-flash-latest', 'Gemini Flash – fast'], ['gemini-3.1-flash-lite', 'Gemini 3.1 Flash Lite – cheapest']];
+const WEB_CODER_IDS = new Set(['claude', 'codex', 'gemini', 'free', ...(process.env.HOMBRESAI_FAKE_CODER ? ['fake'] : [])]);
+const siteJobs = new Map();
+
+const siteDir = id => path.join(SITES_DIR, id);
+const siteWww = id => path.join(SITES_DIR, id, 'www');
+const siteMetaFile = id => path.join(SITES_DIR, id, 'site.json');
+const siteBusy = id => [...siteJobs.values()].some(j => j.siteId === id && j.status === 'running');
+const cancelledError = () => Object.assign(new Error('Stopped.'), { cancelled: true });
+
+// A path inside a site: plain ASCII names, no hidden files or folders, no way out of www/.
+function sitePathOk(rel) {
+  const s = String(rel || '');
+  if (!s || s.length > 200 || s.includes('\\') || s.startsWith('/')) return false;
+  return s.split('/').every(seg => seg && (!seg.startsWith('.') || seg === '.htaccess') && /^[\w@()+,=~ .-]+$/.test(seg) && seg !== '..');
+}
+
+function siteFile(id, rel) {
+  if (!sitePathOk(rel)) throw httpError(400, `Invalid file name “${String(rel).slice(0, 60)}”.`);
+  return path.join(siteWww(id), ...String(rel).split('/'));
+}
+
+const isSiteText = rel => SITE_TEXT_EXT.has(path.extname(rel).slice(1).toLowerCase()) || SITE_TEXT_NAMES.has(path.basename(rel));
+
+async function listSiteFiles(id) {
+  const root = siteWww(id);
+  const out = [];
+  const walk = async (dir, prefix) => {
+    let entries;
+    try { entries = await fsp.readdir(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+      if (out.length >= 2000) return;
+      if (e.name.startsWith('.') && e.name !== '.htaccess') continue;
+      const rel = prefix ? `${prefix}/${e.name}` : e.name;
+      if (e.isDirectory()) await walk(path.join(dir, e.name), rel);
+      else if (e.isFile()) {
+        const st = await fsp.stat(path.join(dir, e.name)).catch(() => null);
+        if (st) out.push({ path: rel, size: st.size, mtime: Math.round(st.mtimeMs) });
+      }
+    }
+  };
+  await walk(root, '');
+  return out;
+}
+
+async function readSiteText(id, rel) {
+  try { return await fsp.readFile(siteFile(id, rel), 'utf8'); } catch { return ''; }
+}
+
+async function writeSiteText(id, rel, content) {
+  const file = siteFile(id, rel);
+  const buf = Buffer.from(String(content).replace(/\r\n?/g, '\n'), 'utf8');
+  if (buf.length > SITE_MAX_TEXT_BYTES) throw httpError(413, `${rel} is too large.`);
+  await fsp.mkdir(path.dirname(file), { recursive: true });
+  await writeFileSafe(file, buf);
+}
+
+async function readSite(id) {
+  if (!SITE_ID_RE.test(String(id || ''))) throw httpError(400, 'Invalid website.');
+  try {
+    return JSON.parse(await fsp.readFile(siteMetaFile(id), 'utf8'));
+  } catch (err) {
+    if (err.code === 'ENOENT') throw httpError(404, 'That website doesn’t exist (any more).');
+    throw err;
+  }
+}
+
+async function writeSite(site) {
+  site.updatedAt = new Date().toISOString();
+  await fsp.mkdir(siteDir(site.id), { recursive: true });
+  await writeFileSafe(siteMetaFile(site.id), JSON.stringify(site, null, 1));
+  return site;
+}
+
+// ── Skills (web-skills/<id>/SKILL.md) ──
+
+let webSkills = null;
+
+function parseSkill(id, text) {
+  const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(text);
+  const meta = {};
+  if (m) {
+    let key = null;
+    for (const line of m[1].split(/\r?\n/)) {
+      const kv = /^([a-z][\w-]*):\s*(.*)$/i.exec(line);
+      if (kv) {
+        key = kv[1];
+        meta[key] = /^[>|]-?$/.test(kv[2].trim()) ? '' : kv[2].trim();
+      } else if (key && /^\s+\S/.test(line)) {
+        meta[key] = `${meta[key]} ${line.trim()}`.trim();
+      }
+    }
+  }
+  return { id, meta, body: (m ? text.slice(m[0].length) : text).trim(), text };
+}
+
+async function loadWebSkills() {
+  if (webSkills) return webSkills;
+  const skills = new Map();
+  let names = [];
+  try { names = (await fsp.readdir(WEB_SKILLS_DIR, { withFileTypes: true })).filter(e => e.isDirectory()).map(e => e.name).sort(); } catch { /* none */ }
+  for (const name of names) {
+    try { skills.set(name, parseSkill(name, await fsp.readFile(path.join(WEB_SKILLS_DIR, name, 'SKILL.md'), 'utf8'))); } catch { /* no SKILL.md */ }
+  }
+  webSkills = skills;
+  return skills;
+}
+
+const pageFileId = text => slugify(text) || 'page';
+
+function skillPages(skill) {
+  return String(skill?.meta.pages || '').split(',').map(s => s.trim()).filter(Boolean).map(s => {
+    const [id, ...rest] = s.split(':');
+    return { id: pageFileId(id), name: rest.join(':').trim() || id.trim() };
+  });
+}
+
+function skillImages(skill) {
+  const lines = String(skill?.body || '').split(/\r?\n/);
+  const start = lines.findIndex(l => /^##\s+Imagery\b/i.test(l));
+  if (start < 0) return [];
+  const out = [];
+  for (const line of lines.slice(start + 1)) {
+    if (/^##\s/.test(line)) break;
+    const m = /^-\s*([a-z0-9-]{1,30})\s*\|\s*(\d+:\d+)\s*\|\s*(.+)$/i.exec(line.trim());
+    if (m && SITE_RATIOS.includes(m[2])) out.push({ slot: m[1].toLowerCase(), ratio: m[2], prompt: m[3].trim() });
+  }
+  return out;
+}
+
+const CUSTOM_TYPE = {
+  id: 'custom', label: 'Custom', schema: 'Organization',
+  description: 'Any other kind of website – describe it in your own words.',
+  pages: [{ id: 'index', name: 'Home' }, { id: 'about', name: 'About' }, { id: 'contact', name: 'Contact' }],
+  images: [
+    { slot: 'hero', ratio: '16:9', prompt: 'Hero image that captures the brand and its world, editorial photography, natural light, no text' },
+    { slot: 'about', ratio: '4:5', prompt: 'The people behind the brand at work, candid, warm natural light, documentary style' },
+    { slot: 'detail', ratio: '4:3', prompt: 'A detail that shows the quality of the work or product, close-up, soft light' },
+  ],
+};
+
+async function webTypes() {
+  const skills = await loadWebSkills();
+  const out = [];
+  for (const t of NodesCore.SITE_TYPES) {
+    if (t.id === 'custom') { out.push(CUSTOM_TYPE); continue; }
+    const s = skills.get(`web-${t.id}`);
+    if (s) out.push({ id: t.id, label: s.meta.label || t.label, description: s.meta.description || '', schema: s.meta.schema || '', pages: skillPages(s), images: skillImages(s) });
+  }
+  return out;
+}
+
+async function siteTypeInfo(type) {
+  return (await webTypes()).find(t => t.id === type) || CUSTOM_TYPE;
+}
+
+// ── AI coders on this computer ──
+
+// A program on the PATH. On Windows npm installs .cmd shims – the real .exe (or the .js run by Node) is started
+// directly, so no shell ever parses the arguments.
+const cliPaths = new Map();
+function findCli(name) {
+  if (IS_WEB) return null;
+  if (cliPaths.has(name)) {
+    const hit = cliPaths.get(name);
+    if (!hit || fs.existsSync(hit.args[0] || hit.cmd)) return hit;
+  }
+  const exists = f => { try { return fs.statSync(f).isFile(); } catch { return false; } };
+  const dirs = (process.env.PATH || process.env.Path || '').split(path.delimiter).filter(Boolean);
+  let found = null;
+  if (process.platform === 'win32') {
+    const extra = [path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'npm'), path.join(os.homedir(), '.local', 'bin')];
+    for (const dir of [...dirs, ...extra]) {
+      const exe = path.join(dir, `${name}.exe`);
+      if (exists(exe)) { found = { cmd: exe, args: [] }; break; }
+      const shim = path.join(dir, `${name}.cmd`);
+      if (!exists(shim)) continue;
+      let text = '';
+      try { text = fs.readFileSync(shim, 'utf8'); } catch { continue; }
+      const exeIn = /"%dp0%\\([^"]+?\.exe)"/i.exec(text) || /"%~dp0\\([^"]+?\.exe)"/i.exec(text);
+      if (exeIn && exists(path.join(dir, exeIn[1]))) { found = { cmd: path.join(dir, exeIn[1]), args: [] }; break; }
+      const jsIn = /"%dp0%\\([^"]+?\.[cm]?js)"/i.exec(text) || /"%~dp0\\([^"]+?\.[cm]?js)"/i.exec(text);
+      if (jsIn && exists(path.join(dir, jsIn[1]))) { found = { cmd: process.execPath, args: [path.join(dir, jsIn[1])] }; break; }
+    }
+  } else {
+    for (const dir of [...dirs, path.join(os.homedir(), '.local', 'bin'), '/usr/local/bin', '/opt/homebrew/bin']) {
+      const f = path.join(dir, name);
+      if (exists(f)) { found = { cmd: f, args: [] }; break; }
+    }
+  }
+  cliPaths.set(name, found);
+  return found;
+}
+
+// The environment for a coder: without the variables of a Claude Code session this server may have been started
+// from (they'd make the coder think it runs inside that session).
+const CLAUDE_SESSION_ENV = /^(CLAUDECODE|CLAUDE_PID|CLAUDE_EFFORT|CLAUDE_AGENT_SDK_VERSION|CLAUDE_CODE_(ENTRYPOINT|SESSION_ID|CHILD_SESSION|CHILD_NOTES_DIR|MESSAGING_\w+|EXECPATH|SESSION_ATTENDED|SSE_PORT|ENABLE_SDK_FILE_CHECKPOINTING|QUESTION_PREVIEW_FORMAT|HOST_\w+|STARTER_\w+|EMIT_STARTUP_TIMING|STARTUP_FAILURE_RESULTS|ENABLE_TASKS))$/;
+function cliEnv() {
+  const env = {};
+  for (const [k, v] of Object.entries(process.env)) if (!CLAUDE_SESSION_ENV.test(k)) env[k] = v;
+  env.NO_COLOR = '1';
+  return env;
+}
+
+function killTree(child) {
+  if (!child || child.exitCode !== null) return;
+  if (process.platform === 'win32') spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).on('error', () => {});
+  else child.kill('SIGTERM');
+}
+
+function runQuick(cli, args, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    let child;
+    try { child = spawn(cli.cmd, [...cli.args, ...args], { windowsHide: true, env: cliEnv(), stdio: ['ignore', 'pipe', 'pipe'] }); } catch (err) { reject(err); return; }
+    let stdout = '';
+    let stderr = '';
+    const timer = setTimeout(() => { killTree(child); reject(new Error('it didn’t answer in time')); }, timeoutMs);
+    child.stdout.on('data', d => { stdout += d; });
+    child.stderr.on('data', d => { stderr += d; });
+    child.on('error', err => { clearTimeout(timer); reject(err); });
+    child.on('close', code => {
+      clearTimeout(timer);
+      if (code === 0) resolve({ stdout, stderr });
+      else reject(new Error((stderr || stdout).trim().split('\n').pop() || `exit code ${code}`));
+    });
+  });
+}
+
+const cliInfo = new Map();
+async function detectCli(id, refresh = false) {
+  const def = WEB_CLI[id];
+  if (IS_WEB) return { available: false, reason: 'Runs only in the app on your computer, not in the web version.' };
+  const hit = cliInfo.get(id);
+  if (hit && !refresh && Date.now() - hit.at < 5 * 60 * 1000) return hit.info;
+  if (refresh) cliPaths.delete(def.bin);
+  const cli = findCli(def.bin);
+  let info;
+  if (!cli) info = { available: false, reason: `Not installed. Install it with: ${def.install}` };
+  else {
+    try {
+      const out = await runQuick(cli, ['--version'], 20000);
+      info = { available: true, version: (out.stdout || out.stderr).trim().split('\n')[0].slice(0, 60) };
+    } catch (err) {
+      info = { available: false, reason: `Found, but it doesn’t start (${String(err.message).slice(0, 120)}).` };
+    }
+  }
+  cliInfo.set(id, { at: Date.now(), info });
+  return info;
+}
+
+async function webCoders({ refresh = false } = {}) {
+  const [claude, codex] = await Promise.all([detectCli('claude', refresh), detectCli('codex', refresh)]);
+  const gemini = Boolean(getApiKey().key);
+  const free = Boolean(config.pollinationsKey) || hasCloudflare();
+  const list = [
+    { id: 'claude', label: 'Claude Code', kind: 'cli', ...claude, note: 'Writes and edits the files itself, confined to the site folder · uses your Claude plan', models: WEB_CLI.claude.models.map(([id, label]) => ({ id, label })) },
+    { id: 'codex', label: 'Codex CLI', kind: 'cli', ...codex, note: 'Writes and edits the files itself in a sandbox · uses your ChatGPT / OpenAI plan', models: WEB_CLI.codex.models.map(([id, label]) => ({ id, label })) },
+    { id: 'gemini', label: 'Gemini', kind: 'api', available: gemini, reason: gemini ? '' : 'Add your Gemini API key in Settings.', note: 'Your Gemini key · writes the pages in a few passes · paid per token', models: WEB_GEMINI_MODELS.map(([id, label]) => ({ id, label })) },
+    { id: 'free', label: 'Free open models', kind: 'api', available: free, reason: free ? '' : 'Add a free Pollinations key in Settings.', note: 'Free (Pollinations / Cloudflare) · simpler results', models: coderModels().filter(m => m.provider !== 'gemini' && !m.svgOnly).map(m => ({ id: m.id, label: m.label })) },
+  ];
+  if (WEB_CODER_IDS.has('fake')) list.push({ id: 'fake', label: 'Test coder (offline)', kind: 'api', available: true, note: 'Writes a small sample site without any AI – for testing', models: [{ id: '', label: 'Sample site' }] });
+  return list;
+}
+
+// ── Sites: create, read, change ──
+
+const cleanText = (v, n) => String(v ?? '').replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim().slice(0, n);
+
+function cleanSiteUrl(v) {
+  const s = String(v || '').trim();
+  if (!s) return '';
+  let u;
+  try { u = new URL(/^https?:\/\//i.test(s) ? s : `https://${s}`); } catch { throw httpError(400, 'The domain isn’t a valid address – e.g. https://bistrovltava.cz'); }
+  if (!['http:', 'https:'].includes(u.protocol) || !u.hostname.includes('.')) throw httpError(400, 'The domain isn’t a valid address – e.g. https://bistrovltava.cz');
+  return `${u.origin}${u.pathname}`.replace(/\/+$/, '');
+}
+
+function cleanOrigin(v) {
+  const s = String(v || '').trim();
+  if (!s) return '';
+  try {
+    const u = new URL(s);
+    if (['http:', 'https:'].includes(u.protocol)) return u.origin;
+  } catch { /* below */ }
+  throw httpError(400, 'The Onesto address must start with https:// (or http://localhost:… while developing).');
+}
+
+function cleanSiteImage(img) {
+  if (!img || typeof img !== 'object') return null;
+  const slot = slugify(img.slot || '').slice(0, 30);
+  if (!slot) return null;
+  return {
+    slot,
+    ratio: SITE_RATIOS.includes(img.ratio) ? img.ratio : '16:9',
+    prompt: cleanText(img.prompt, 1500),
+    file: sitePathOk(img.file) ? String(img.file) : '',
+    itemId: img.itemId ? cleanText(img.itemId, 60) : '',
+    width: Number.isFinite(Number(img.width)) ? Math.round(Number(img.width)) : undefined,
+    height: Number.isFinite(Number(img.height)) ? Math.round(Number(img.height)) : undefined,
+  };
+}
+
+// Slider values and the look of a live effect (from an Effects preset) – plain values only.
+function cleanFxValues(obj, max = 40) {
+  const out = {};
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return out;
+  for (const [k, v] of Object.entries(obj).slice(0, max)) {
+    if (!/^\w{1,40}$/.test(k)) continue;
+    if (typeof v === 'number' && Number.isFinite(v)) out[k] = v;
+    else if (typeof v === 'boolean') out[k] = v;
+    else if (typeof v === 'string' && v.length <= 200) out[k] = v;
+  }
+  return out;
+}
+
+function cleanFxLook(look) {
+  if (!look || typeof look !== 'object') return {};
+  const hexes = list => (Array.isArray(list) ? list.filter(c => /^#[0-9a-f]{6}$/i.test(c)).slice(0, 16) : []);
+  const out = {};
+  if (typeof look.palette === 'string' && /^[\w-]{1,30}$/.test(look.palette)) out.palette = look.palette;
+  if (hexes(look.custom).length >= 2) out.custom = hexes(look.custom);
+  if (hexes(look.colors).length >= 2) out.colors = hexes(look.colors);
+  if (Number.isFinite(Number(look.autoCount))) out.autoCount = Math.max(2, Math.min(16, Math.round(Number(look.autoCount))));
+  if (look.adjust) out.adjust = cleanFxValues(look.adjust, 12);
+  if (look.finish) out.finish = cleanFxValues(look.finish, 12);
+  return out;
+}
+
+// The site's fields from a request – only what the request contains changes.
+function cleanSiteFields(input = {}, base = {}) {
+  const b = input.brief && typeof input.brief === 'object' ? input.brief : {};
+  const old = base.brief || {};
+  const pick = (k, n) => (b[k] !== undefined ? cleanText(b[k], n) : old[k] ?? '');
+  let pages = old.pages || [];
+  if (Array.isArray(b.pages)) {
+    const seen = new Set();
+    pages = b.pages.slice(0, 20).map((p, i) => {
+      const name = cleanText(typeof p === 'string' ? p : p?.name || p?.id, 60);
+      let id = i === 0 ? 'index' : pageFileId(typeof p === 'object' && p?.id ? p.id : name);
+      if (id === 'index' && i > 0) id = pageFileId(name) === 'index' ? `page-${i + 1}` : pageFileId(name);
+      while (seen.has(id)) id = `${id}-${i + 1}`;
+      seen.add(id);
+      return name ? { id, name } : null;
+    }).filter(Boolean);
+  }
+  let effect = old.effect || null;
+  if (b.effect === null || b.effect === '') effect = null;
+  else if (b.effect && typeof b.effect === 'object' && /^(custom\/)?[\w-]{1,60}$/.test(String(b.effect.id || ''))) {
+    effect = {
+      id: String(b.effect.id),
+      name: cleanText(b.effect.name || String(b.effect.id).replace(/^custom\//, ''), 80),
+      params: cleanFxValues(b.effect.params, 60),
+      look: cleanFxLook(b.effect.look),
+      preset: b.effect.preset ? cleanText(b.effect.preset, 80) : '',
+    };
+  }
+  let onesto = base.onesto || { enabled: true, origin: '', siteKey: '' };
+  if (input.onesto && typeof input.onesto === 'object') {
+    const key = String(input.onesto.siteKey ?? onesto.siteKey ?? '').trim();
+    if (key && !/^[A-Za-z0-9_-]{16,24}$/.test(key)) throw httpError(400, 'The Onesto website key has 16–24 letters, digits, “-” or “_” – copy it from Nastavení webu in Onesto.');
+    onesto = {
+      enabled: input.onesto.enabled !== undefined ? input.onesto.enabled !== false : onesto.enabled !== false,
+      origin: input.onesto.origin !== undefined ? cleanOrigin(input.onesto.origin) : onesto.origin || '',
+      siteKey: key,
+    };
+  }
+  let coder = base.coder || { id: 'claude', model: '' };
+  if (input.coder && typeof input.coder === 'object') {
+    coder = { id: WEB_CODER_IDS.has(input.coder.id) ? input.coder.id : 'claude', model: cleanText(input.coder.model, 60).replace(/[^\w.:/@-]/g, '') };
+  }
+  return {
+    name: input.name !== undefined ? cleanText(input.name, 80) : base.name || '',
+    type: input.type !== undefined ? (NodesCore.SITE_TYPES.some(t => t.id === input.type) ? input.type : 'custom') : base.type || 'custom',
+    lang: input.lang !== undefined ? (WEB_LANGS[input.lang] ? input.lang : 'cs') : base.lang || 'cs',
+    url: input.url !== undefined ? cleanSiteUrl(input.url) : base.url || '',
+    brief: {
+      description: pick('description', 6000),
+      content: pick('content', 15000),
+      pages,
+      style: WEB_STYLES[b.style] ? b.style : old.style || 'editorial',
+      styleNotes: pick('styleNotes', 2000),
+      colors: pick('colors', 200),
+      fonts: pick('fonts', 200),
+      motion: WEB_MOTION[b.motion] ? b.motion : old.motion || 'subtle',
+      web3forms: pick('web3forms', 80),
+      effect,
+    },
+    onesto,
+    coder,
+    images: Array.isArray(input.images) ? input.images.slice(0, 24).map(cleanSiteImage).filter(Boolean) : base.images || [],
+  };
+}
+
+const latestSiteJob = id => [...siteJobs.values()].filter(j => j.siteId === id).sort((a, b) => b.started - a.started)[0] || null;
+
+// site.json is read, changed and written back – one change at a time per site, so two photos saved at once
+// (Create & build makes them in parallel) can't overwrite each other's slot.
+const siteLocks = new Map();
+function withSiteLock(id, fn) {
+  const run = (siteLocks.get(id) || Promise.resolve()).then(fn);
+  const tail = run.catch(() => {});
+  siteLocks.set(id, tail);
+  tail.then(() => { if (siteLocks.get(id) === tail) siteLocks.delete(id); });
+  return run;
+}
+
+async function handleSitesList() {
+  await fsp.mkdir(SITES_DIR, { recursive: true });
+  const sites = [];
+  for (const e of await fsp.readdir(SITES_DIR, { withFileTypes: true })) {
+    if (!e.isDirectory() || !SITE_ID_RE.test(e.name)) continue;
+    try {
+      const s = JSON.parse(await fsp.readFile(siteMetaFile(e.name), 'utf8'));
+      sites.push({ id: s.id, name: s.name, type: s.type, lang: s.lang, url: s.url, pages: s.pages || 0, thumb: (s.images || []).find(i => i.file)?.file || '', building: siteBusy(s.id), createdAt: s.createdAt, updatedAt: s.updatedAt });
+    } catch { /* a broken folder – skip it */ }
+  }
+  sites.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+  return { sites };
+}
+
+async function handleSiteCreate(body) {
+  const fields = cleanSiteFields(body, {});
+  if (!fields.name) throw httpError(400, 'Give the website a name.');
+  if (!fields.brief.pages.length) fields.brief.pages = (await siteTypeInfo(fields.type)).pages;
+  if (!Array.isArray(body.images)) fields.images = (await siteTypeInfo(fields.type)).images.map(i => ({ ...i, file: '', itemId: '' }));
+  const id = `s${Date.now().toString(36)}${crypto.randomBytes(3).toString('hex')}`;
+  const now = new Date().toISOString();
+  const site = { id, ...fields, sessions: {}, builds: [], pages: 0, createdAt: now, updatedAt: now };
+  await fsp.mkdir(siteWww(id), { recursive: true });
+  await writeSite(site);
+  return { site, files: [], job: null };
+}
+
+async function handleSiteGet(id) {
+  const site = await readSite(id);
+  return { site, files: await listSiteFiles(id), job: publicSiteJob(latestSiteJob(id)) };
+}
+
+async function handleSiteSave(id, body) {
+  await withSiteLock(id, () => saveSiteFields(id, body));
+  return handleSiteGet(id);
+}
+
+async function saveSiteFields(id, body) {
+  const site = await readSite(id);
+  const before = JSON.stringify([site.onesto, site.url]);
+  Object.assign(site, cleanSiteFields(body, site));
+  await writeSite(site);
+  // a new Onesto key or domain applies to the pages right away – no rebuild needed
+  if (JSON.stringify([site.onesto, site.url]) !== before && !siteBusy(id)) await finishSite(site);
+}
+
+async function handleSiteDelete(id) {
+  await readSite(id);
+  if (siteBusy(id)) throw httpError(409, 'The website is being built – stop the build first.');
+  const trash = path.join(SITES_DIR, '.trash');
+  await fsp.mkdir(trash, { recursive: true });
+  const dest = path.join(trash, `${id}-${Date.now().toString(36)}`);
+  try {
+    await fsp.rename(siteDir(id), dest);
+  } catch (err) {
+    if (!IS_WEB) throw err;
+    await moveTree(siteDir(id), dest); // the browser's file system moves files, not folders
+  }
+  for (const [k, j] of siteJobs) if (j.siteId === id) siteJobs.delete(k);
+  return { ok: true };
+}
+
+async function moveTree(from, to) {
+  for (const e of await fsp.readdir(from, { withFileTypes: true })) {
+    const a = path.join(from, e.name);
+    const b = path.join(to, e.name);
+    if (e.isDirectory()) await moveTree(a, b);
+    else {
+      await fsp.mkdir(path.dirname(b), { recursive: true });
+      await fsp.rename(a, b);
+    }
+  }
+}
+
+async function handleSiteFileRead(id, body) {
+  await readSite(id);
+  const rel = String(body.path || '');
+  const file = siteFile(id, rel);
+  if (!isSiteText(rel)) throw httpError(400, 'Only text files can be opened here.');
+  const st = await fsp.stat(file).catch(() => null);
+  if (!st?.isFile()) throw httpError(404, 'That file doesn’t exist.');
+  if (st.size > SITE_MAX_TEXT_BYTES) throw httpError(413, 'The file is too large to edit here.');
+  return { path: rel, content: await fsp.readFile(file, 'utf8'), size: st.size, mtime: Math.round(st.mtimeMs) };
+}
+
+function handleSiteFileWrite(id, body) {
+  return withSiteLock(id, () => writeSiteFileNow(id, body));
+}
+
+async function writeSiteFileNow(id, body) {
+  const site = await readSite(id);
+  if (siteBusy(id)) throw httpError(409, 'The AI coder is working on this website – wait until it finishes.');
+  const rel = String(body.path || '');
+  const file = siteFile(id, rel);
+  const exists = fs.existsSync(file);
+  if (!exists && (await listSiteFiles(id)).length >= SITE_MAX_FILES) throw httpError(400, 'The website has too many files.');
+  let buf;
+  if (typeof body.content === 'string') {
+    if (!isSiteText(rel)) throw httpError(400, 'That kind of file can’t be written as text.');
+    await writeSiteText(id, rel, body.content);
+  } else if (typeof body.data === 'string') {
+    const ext = path.extname(rel).slice(1).toLowerCase();
+    if (!SITE_BINARY_EXT.has(ext)) throw httpError(400, 'Only images, videos, fonts and PDFs can be uploaded.');
+    buf = Buffer.from(body.data, 'base64');
+    if (!buf.length) throw httpError(400, 'The file is empty.');
+    if (buf.length > SITE_MAX_FILE_BYTES) throw httpError(413, 'The file is too large (max 25 MB).');
+    await fsp.mkdir(path.dirname(file), { recursive: true });
+    await writeFileSafe(file, buf);
+  } else {
+    throw httpError(400, 'No file content.');
+  }
+  // a picture for one of the planned image slots (hero, dish-1…)
+  if (body.slot) {
+    const slot = slugify(body.slot).slice(0, 30);
+    const dims = buf ? imageDimensions(buf) : null;
+    const images = site.images || [];
+    let entry = images.find(i => i.slot === slot);
+    if (!entry) { entry = cleanSiteImage({ slot, ratio: body.ratio, prompt: body.prompt }); if (entry) images.push(entry); }
+    if (entry) {
+      if (entry.file && entry.file !== rel) await fsp.unlink(siteFile(id, entry.file)).catch(() => {});
+      Object.assign(entry, { file: rel, itemId: cleanText(body.itemId, 60), width: dims?.width, height: dims?.height });
+      if (typeof body.prompt === 'string') entry.prompt = cleanText(body.prompt, 1500);
+    }
+    site.images = images;
+    await writeSite(site);
+  }
+  const st = await fsp.stat(file);
+  return { file: { path: rel, size: st.size, mtime: Math.round(st.mtimeMs) }, site };
+}
+
+function handleSiteFileDelete(id, body) {
+  return withSiteLock(id, () => deleteSiteFileNow(id, body));
+}
+
+async function deleteSiteFileNow(id, body) {
+  const site = await readSite(id);
+  if (siteBusy(id)) throw httpError(409, 'The AI coder is working on this website – wait until it finishes.');
+  const rel = String(body.path || '');
+  const file = siteFile(id, rel);
+  if (!fs.existsSync(file)) throw httpError(404, 'That file doesn’t exist.');
+  const trash = path.join(siteDir(id), '.trash');
+  await fsp.mkdir(trash, { recursive: true });
+  await fsp.rename(file, path.join(trash, `${Date.now().toString(36)}-${rel.replace(/\//g, '__')}`));
+  const img = (site.images || []).find(i => i.file === rel);
+  if (img) { img.file = ''; img.itemId = ''; await writeSite(site); }
+  return { ok: true, site };
+}
+
+// A gallery image straight into the site (in its own format) – for Claude and node graphs run on the server.
+async function siteImageFromItem(site, itemId, slot) {
+  const item = findItem(String(itemId));
+  if (!/^image\/(png|jpeg|webp|gif|avif)$/.test(item.mimeType || '')) throw httpError(400, 'Only images can go into a website.');
+  const { buffer } = await itemBuffer(item);
+  const rel = `img/${slugify(slot).slice(0, 30) || 'image'}.${EXT_BY_MIME[item.mimeType] || 'png'}`;
+  return handleSiteFileWrite(site.id, { path: rel, data: buffer.toString('base64'), slot, itemId: item.id });
+}
+
+async function handleSiteOpen(id) {
+  await readSite(id);
+  if (IS_WEB) throw httpError(400, 'The web version can’t open folders – download the ZIP instead.');
+  openExternal(siteWww(id));
+  return { opened: siteWww(id) };
+}
+
+// Page schemas for Onesto (the browser reads the data-edit fields, like ?onesto-schema does on a live page).
+async function handleSiteOnesto(id, body) {
+  await readSite(id);
+  const files = Array.isArray(body.files) ? body.files.slice(0, 60) : [];
+  if (!files.length) throw httpError(400, 'No page has any data-edit fields yet.');
+  const dir = path.join(siteDir(id), 'onesto');
+  await fsp.mkdir(dir, { recursive: true });
+  for (const n of await fsp.readdir(dir).catch(() => [])) {
+    if (/^onesto-[\w-]+\.json$/.test(n)) await fsp.unlink(path.join(dir, n)).catch(() => {});
+  }
+  const names = [];
+  for (const f of files) {
+    const schema = f?.schema;
+    if (!schema || schema.onesto !== 1 || !schema.page || !Array.isArray(schema.page.fields)) continue;
+    const name = `onesto-${slugify(f.name || schema.page.path) || 'home'}.json`;
+    if (names.includes(name)) continue;
+    const text = JSON.stringify(schema, null, 2);
+    if (text.length > 2 * 1024 * 1024) throw httpError(413, `The schema of ${schema.page.path} is too large.`);
+    await fsp.writeFile(path.join(dir, name), text);
+    names.push(name);
+  }
+  return { dir, files: names };
+}
+
+async function handleSiteOnestoOpen(id) {
+  await readSite(id);
+  if (IS_WEB) throw httpError(400, 'The web version can’t open folders – download the ZIP instead.');
+  const dir = path.join(siteDir(id), 'onesto');
+  await fsp.mkdir(dir, { recursive: true });
+  openExternal(dir);
+  return { opened: dir };
+}
+
+// Copies the skills to ~/.claude/skills, so Claude Code can use them in any project.
+async function handleWebInstallSkills() {
+  if (IS_WEB) throw httpError(400, 'The web version can’t install anything – use the app on your computer.');
+  const skills = await loadWebSkills();
+  const dest = path.join(os.homedir(), '.claude', 'skills');
+  const installed = [];
+  for (const s of skills.values()) {
+    await fsp.mkdir(path.join(dest, s.id), { recursive: true });
+    await writeFileSafe(path.join(dest, s.id, 'SKILL.md'), s.text);
+    installed.push(s.id);
+  }
+  return { dir: dest, installed };
+}
+
+async function handleWebSkillsOpen() {
+  if (IS_WEB) throw httpError(400, 'The web version can’t open folders.');
+  openExternal(WEB_SKILLS_DIR);
+  return { opened: WEB_SKILLS_DIR };
+}
+
+async function handleWebInfo(refresh = false) {
+  const skills = await loadWebSkills();
+  return {
+    types: await webTypes(),
+    styles: NodesCore.SITE_STYLES.map(s => ({ id: s.id, label: s.label })),
+    langs: NodesCore.SITE_LANGS.map(l => ({ id: l.id, label: l.label })),
+    coders: await webCoders({ refresh }),
+    skills: [...skills.values()].map(s => ({ id: s.id, label: s.meta.label || s.id.replace(/^web-/, ''), description: s.meta.description || '' })),
+    sitesDir: SITES_DIR,
+    skillsDir: WEB_SKILLS_DIR,
+    claudeSkillsDir: path.join(os.homedir(), '.claude', 'skills'),
+    preview: IS_WEB ? 'path' : 'host',
+    port: serverPort,
+    web: IS_WEB,
+  };
+}
+
+// ── The build ──
+
+function siteLog(job, kind, text) {
+  job.seq = (job.seq || 0) + 1; // the browser appends only the entries it hasn't shown yet
+  job.log.push({ n: job.seq, t: Date.now() - job.started, kind, text: String(text).slice(0, 1500) });
+  if (job.log.length > 800) job.log.splice(0, job.log.length - 800);
+}
+
+const publicSiteJob = job => (job ? {
+  id: job.id, siteId: job.siteId, mode: job.mode, coder: job.coder, model: job.model, status: job.status,
+  startedAt: job.startedAt, finishedAt: job.finishedAt || null, log: job.log, files: [...job.files].slice(-300),
+  summary: job.summary || '', error: job.error || null, costUsd: job.costUsd || 0, usage: job.usage || null,
+} : null);
+
+async function handleSiteBuild(id, body) {
+  const site = await readSite(id);
+  const mode = ['build', 'change', 'fix'].includes(body.mode) ? body.mode : 'build';
+  const instruction = cleanText(body.instruction, 12000);
+  if (mode !== 'build' && !instruction) throw httpError(400, 'Describe the change first.');
+  const coder = String(body.coder || site.coder?.id || 'claude');
+  if (!WEB_CODER_IDS.has(coder)) throw httpError(400, 'Unknown AI coder.');
+  const model = cleanText(body.model ?? site.coder?.model ?? '', 60);
+  if (model && !/^[\w.:/@-]{1,60}$/.test(model)) throw httpError(400, 'Invalid model.');
+  if (WEB_CLI[coder] && !findCli(WEB_CLI[coder].bin)) {
+    throw httpError(400, IS_WEB ? `${WEB_CLI[coder].label} runs only in the app on your computer.` : `${WEB_CLI[coder].label} isn’t installed on this computer.`, { code: 'coder_missing', hint: IS_WEB ? 'Pick Gemini or a free model.' : `Install it with “${WEB_CLI[coder].install}”, sign in once in a terminal, then try again – or pick another AI coder.` });
+  }
+  if (coder === 'gemini') requireApiKey();
+  if (siteBusy(id)) throw httpError(409, 'This website is already being built – wait for it or stop it.');
+  site.coder = { id: coder, model };
+  await withSiteLock(id, async () => {
+    const fresh = await readSite(id);
+    fresh.coder = site.coder;
+    await writeSite(fresh);
+  });
+  const job = {
+    id: `w${Date.now().toString(36)}${crypto.randomBytes(3).toString('hex')}`, siteId: id, mode, coder, model, instruction,
+    status: 'running', startedAt: new Date().toISOString(), started: Date.now(), log: [], files: new Set(), child: null, cancelled: false,
+  };
+  siteJobs.set(job.id, job);
+  for (const [k, j] of siteJobs) if (siteJobs.size > 60 && j.status !== 'running') siteJobs.delete(k);
+  runSiteJob(job, site);
+  return { job: publicSiteJob(job) };
+}
+
+function handleSiteJob(jobId) {
+  const job = siteJobs.get(String(jobId));
+  if (!job) throw httpError(404, 'That build isn’t known (any more) – the app may have been restarted.');
+  return { job: publicSiteJob(job) };
+}
+
+function handleSiteJobCancel(jobId) {
+  const job = siteJobs.get(String(jobId));
+  if (!job) throw httpError(404, 'That build isn’t known (any more).');
+  if (job.status === 'running') {
+    job.cancelled = true;
+    killTree(job.child);
+    siteLog(job, 'step', 'Stopping…');
+  }
+  return { job: publicSiteJob(job) };
+}
+
+async function snapshotSite(id) {
+  return new Map((await listSiteFiles(id)).map(f => [f.path, `${f.size}:${f.mtime}`]));
+}
+
+async function changedFiles(id, before) {
+  return (await listSiteFiles(id)).filter(f => before.get(f.path) !== `${f.size}:${f.mtime}`).map(f => f.path);
+}
+
+async function siteSkillsText(site) {
+  const skills = await loadWebSkills();
+  const ids = ['web-foundation', 'web-design-craft', `web-${site.type}`, site.onesto?.enabled ? 'web-onesto' : null];
+  const parts = ['You are a senior web designer and front-end developer at a top independent studio. You build websites inside hombresai’s Web studio. The skills below are the studio’s house rules – follow them exactly.'];
+  for (const id of ids) {
+    const s = id && skills.get(id);
+    if (s) parts.push(`<skill name="${id}">\n${s.body}\n</skill>`);
+  }
+  return parts.join('\n\n');
+}
+
+const sitePageFile = p => (p.id === 'index' ? 'index.html' : `${p.id}.html`);
+
+// The pages to build: the brief's (or the site type's) plus the utility pages, named in the site's language.
+async function sitePagePlan(site) {
+  const pages = (site.brief.pages?.length ? site.brief.pages : (await siteTypeInfo(site.type)).pages).map(p => ({ file: sitePageFile(p), name: p.name }));
+  const cs = site.lang === 'cs' || site.lang === 'sk';
+  const extra = [
+    { file: '404.html', name: cs ? 'Stránka nenalezena' : 'Page not found', what: 'a friendly, on-brand 404 page that links home' },
+    { file: cs ? 'odeslano.html' : 'thank-you.html', name: cs ? 'Odesláno' : 'Thank you', what: 'the confirmation page after the form was sent' },
+    { file: cs ? 'ochrana-osobnich-udaju.html' : 'privacy.html', name: cs ? 'Ochrana osobních údajů' : 'Privacy', what: 'a GDPR privacy notice for the contact form, with the facts from the brief and placeholders where facts are missing' },
+  ];
+  for (const e of extra) if (!pages.some(p => p.file === e.file)) pages.push(e);
+  return pages;
+}
+
+async function siteBriefText(site) {
+  const b = site.brief || {};
+  const type = await siteTypeInfo(site.type);
+  const plan = await sitePagePlan(site);
+  const lines = [`# Website brief: ${site.name}`, ''];
+  lines.push(`- Site type: ${type.label}${type.id !== 'custom' ? ` – follow the web-${type.id} skill` : ''}`);
+  lines.push(`- Language of all content: ${WEB_LANGS[site.lang] || site.lang} (<html lang="${site.lang}">)`);
+  lines.push(`- Domain: ${site.url || 'none yet – use https://example.com for canonical, og:url, sitemap and JSON-LD (hombresai replaces it later)'}`);
+  lines.push(`- Pages: ${plan.map(p => `${p.name} (${p.file})`).join(', ')}`);
+  lines.push(`- Style direction: ${WEB_STYLES[b.style] || 'Editorial minimal'} (see web-design-craft)`);
+  if (b.colors) lines.push(`- Brand colours: ${b.colors}`);
+  if (b.fonts) lines.push(`- Fonts: ${b.fonts}`);
+  lines.push(`- Motion: ${WEB_MOTION[b.motion] || WEB_MOTION.subtle}`);
+  lines.push(`- Contact form: Web3Forms, access key ${b.web3forms || '[WEB3FORMS_ACCESS_KEY] – a placeholder the client fills in later'}`);
+  lines.push(`- Client editing: ${site.onesto?.enabled ? 'YES – the client edits the content in Onesto. Follow the web-onesto skill (data-edit attributes, labels in the site language). hombresai inserts the Onesto connect script itself.' : 'no – no data-edit attributes needed'}`);
+  if (b.description) lines.push('', '## About the client', b.description);
+  if (b.content) lines.push('', '## Facts and content to use (never invent other facts)', b.content);
+  if (b.styleNotes) lines.push('', '## Notes on the look', b.styleNotes);
+  // the pictures already in img/
+  const files = (await listSiteFiles(site.id)).filter(f => /^img\/.+\.(webp|jpe?g|png|avif|gif|svg)$/i.test(f.path));
+  if (files.length) {
+    lines.push('', '## Images (already in img/ – made for this site; use them, keep their aspect ratios)');
+    for (const f of files) {
+      const meta = (site.images || []).find(i => i.file === f.path);
+      let dims = meta?.width ? { width: meta.width, height: meta.height } : null;
+      if (!dims) { try { dims = imageDimensions(await fsp.readFile(siteFile(site.id, f.path))); } catch { /* unknown */ } }
+      lines.push(`- ${f.path}${dims ? ` – ${dims.width}×${dims.height}` : ''}${meta?.slot ? ` – slot “${meta.slot}”` : ''}${meta?.prompt ? ` – shows: ${meta.prompt.slice(0, 220)}` : ''}`);
+    }
+  } else {
+    lines.push('', '## Images', 'There are no photos yet. Design so the layout works without them: typographic heroes, colour fields and CSS gradients – never link to images that don’t exist, never use stock-photo URLs.');
+  }
+  if (b.effect) {
+    const hero = files.find(f => /^img\/hero\./.test(f.path)) || files[0];
+    lines.push('', `## Live effect “${b.effect.name || b.effect.id}” (from hombresai Effects)`,
+      'js/fx-engine.js, js/fx-effect.js and js/fx-live.js are already in the folder – never edit them. They render the effect live (WebGL2) over an image.',
+      `On the home page put the hero image as usual and, on top of it inside the same positioned container: <canvas class="fx-live" data-fx-image="${hero ? hero.path : 'img/hero.webp'}" aria-hidden="true"></canvas>`,
+      'CSS: .fx-live{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .9s var(--ease-out)} .fx-live.is-live{opacity:1} – keep the hero text above it with a scrim so it stays readable.',
+      'Before </body> of that page: <script src="js/fx-engine.js" defer></script><script src="js/fx-effect.js" defer></script><script src="js/fx-live.js" defer></script>',
+      'Without WebGL2 the canvas stays invisible and the image shows. With reduced motion it renders one still frame.');
+  }
+  return lines.join('\n');
+}
+
+function siteTaskText(site, job) {
+  if (job.mode === 'build') {
+    return [
+      '# Your task',
+      'Build the complete website from the brief in the current folder – it is the site root, the folder that gets deployed.',
+      'Follow the skills exactly. Create every page of the brief plus the utility pages and deploy files the web-foundation skill lists.',
+      'The folder may already contain img/ (photos made for this site) and js/fx-*.js (the live effect kit) – use them, never delete or rewrite them.',
+      site.onesto?.enabled ? 'Mark the client-editable content with data-edit attributes as the web-onesto skill says.' : '',
+      'Don’t ask questions – make good decisions and finish the whole site.',
+      'When every file is written, reply with a short summary (at most 8 lines): the pages and the design idea.',
+    ].filter(Boolean).join('\n');
+  }
+  return [
+    '# Your task',
+    job.mode === 'fix' ? 'Fix these problems the hombresai checker found on the website in the current folder:' : 'Change the website in the current folder as follows:',
+    '',
+    job.instruction,
+    '',
+    'Read the files you need first, then edit them in place. Keep everything that isn’t part of the request, keep the design consistent and keep existing data-edit keys unchanged. Never delete img/ files or js/fx-*.js.',
+    'Reply with a short summary of what you changed (at most 6 lines).',
+  ].join('\n');
+}
+
+// Claude Code: headless, restricted (no shell, no web), only file tools inside the site folder, no MCP servers, no
+// skills of its own – the house rules come in the system prompt. Follow-up changes resume the same session.
+const CLAUDE_TOOLS = { Write: 'Writing', Edit: 'Editing', MultiEdit: 'Editing', Read: 'Reading', Glob: 'Looking for', Grep: 'Searching for', TodoWrite: 'Planning' };
+function claudeEvent(job, ev, www) {
+  const rel = p => String(p || '').replace(/\\/g, '/').replace(`${www.replace(/\\/g, '/')}/`, '');
+  if (ev.type === 'system' && ev.subtype === 'init') siteLog(job, 'step', `Claude Code is working${ev.model ? ` (${ev.model})` : ''}`);
+  else if (ev.type === 'assistant') {
+    for (const c of ev.message?.content || []) {
+      if (c.type === 'text' && c.text?.trim()) siteLog(job, 'text', c.text.trim());
+      else if (c.type === 'tool_use') {
+        const verb = CLAUDE_TOOLS[c.name] || c.name;
+        const what = c.input?.file_path ? rel(c.input.file_path) : c.input?.pattern ? `“${c.input.pattern}”` : c.name === 'TodoWrite' ? 'the work' : '';
+        siteLog(job, 'tool', `${verb} ${what}`.trim());
+        if (['Write', 'Edit', 'MultiEdit'].includes(c.name) && c.input?.file_path) job.files.add(rel(c.input.file_path));
+      }
+    }
+  }
+}
+
+function runCliProcess(job, cli, args, { cwd, input, onLine, onErrLine }) {
+  return new Promise((resolve, reject) => {
+    let child;
+    try {
+      child = spawn(cli.cmd, [...cli.args, ...args], { cwd, env: cliEnv(), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    } catch (err) {
+      reject(err);
+      return;
+    }
+    job.child = child;
+    const lines = (stream, fn) => {
+      let buf = '';
+      stream.setEncoding('utf8');
+      stream.on('data', d => {
+        buf += d;
+        let i;
+        while ((i = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, i).replace(/\r$/, '');
+          buf = buf.slice(i + 1);
+          if (line.trim()) fn(line);
+        }
+      });
+      stream.on('end', () => { if (buf.trim()) fn(buf.trim()); });
+    };
+    const errTail = [];
+    lines(child.stdout, onLine);
+    lines(child.stderr, l => { errTail.push(l); if (errTail.length > 40) errTail.shift(); onErrLine?.(l); });
+    const timer = setTimeout(() => { job.timedOut = true; killTree(child); }, SITE_JOB_TIMEOUT_MS);
+    child.on('error', err => { clearTimeout(timer); job.child = null; reject(err); });
+    child.on('close', code => { clearTimeout(timer); job.child = null; resolve({ code, stderr: errTail.join('\n') }); });
+    child.stdin.on('error', () => { /* the program quit early – its exit code tells why */ });
+    child.stdin.end(input || '');
+  });
+}
+
+async function runClaudeCoder(job, site, prompt, systemFile) {
+  const cli = findCli('claude');
+  const www = siteWww(site.id);
+  const attempt = async resume => {
+    const sessionId = resume ? site.sessions.claude : crypto.randomUUID();
+    const args = ['-p', '--output-format', 'stream-json', '--verbose', '--restricted', '--tools', 'Read,Write,Edit,Glob,Grep',
+      '--permission-mode', 'acceptEdits', '--permission-prompts', 'none', '--strict-mcp-config', '--disable-slash-commands',
+      '--append-system-prompt-file', systemFile];
+    if (job.model) args.push('--model', job.model);
+    args.push(resume ? '--resume' : '--session-id', sessionId);
+    let result = null;
+    const r = await runCliProcess(job, cli, args, {
+      cwd: www,
+      input: prompt,
+      onLine: line => {
+        let ev;
+        try { ev = JSON.parse(line); } catch { siteLog(job, 'text', line.slice(0, 500)); return; }
+        if (ev.type === 'result') result = ev;
+        claudeEvent(job, ev, www);
+      },
+    });
+    return { ...r, result, sessionId };
+  };
+  const canResume = job.mode !== 'build' && /^[0-9a-f-]{36}$/i.test(site.sessions?.claude || '');
+  let r = await attempt(canResume);
+  if (canResume && !job.cancelled && (r.code !== 0 || r.result?.is_error) && /conversation|session/i.test(`${r.stderr} ${r.result?.result || ''}`)) {
+    siteLog(job, 'step', 'The previous Claude Code session is gone – starting a new one');
+    r = await attempt(false);
+  }
+  if (job.cancelled) throw cancelledError();
+  if (job.timedOut) throw httpError(504, 'Claude Code took longer than 45 minutes and was stopped.');
+  if (r.code !== 0 || r.result?.is_error) {
+    const why = String(r.result?.result || r.stderr || `exit code ${r.code}`).trim().slice(0, 500);
+    throw httpError(502, `Claude Code stopped: ${why}`, { code: 'coder_failed', hint: /login|auth|api key|credential/i.test(why) ? 'Open a terminal, run “claude” once and sign in, then try again.' : '' });
+  }
+  site.sessions = { ...(site.sessions || {}), claude: r.sessionId };
+  return { summary: String(r.result?.result || '').trim(), costUsd: Number(r.result?.total_cost_usd) || 0 };
+}
+
+const stripAnsi = s => String(s).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
+
+async function runCodexCoder(job, site, prompt) {
+  const cli = findCli('codex');
+  const www = siteWww(site.id);
+  const args = ['exec', '--skip-git-repo-check', '--sandbox', 'workspace-write', '--color', 'never', '--cd', www];
+  if (job.model) args.push('--model', job.model);
+  args.push('-');
+  const tail = [];
+  const note = line => {
+    const t = stripAnsi(line).trim();
+    if (!t) return;
+    tail.push(t);
+    if (tail.length > 40) tail.shift();
+    siteLog(job, 'text', t.slice(0, 500));
+  };
+  const r = await runCliProcess(job, cli, args, { cwd: www, input: prompt, onLine: note, onErrLine: note });
+  if (job.cancelled) throw cancelledError();
+  if (job.timedOut) throw httpError(504, 'Codex took longer than 45 minutes and was stopped.');
+  if (r.code !== 0) throw httpError(502, `Codex stopped: ${(tail.slice(-3).join(' ') || `exit code ${r.code}`).slice(0, 500)}`, { code: 'coder_failed', hint: 'Run “codex” once in a terminal and sign in, then try again.' });
+  return { summary: tail.slice(-8).join('\n'), costUsd: 0 };
+}
+
+// API coders answer with files in a plain-text format; the server writes them.
+const SITE_API_PROTOCOL = `
+
+# How you answer (strict)
+You can't run tools – you answer with complete files. Write each file like this:
+
+=== FILE: path/relative/to/the/site/root.ext ===
+<the complete file content – no markdown code fences>
+=== END ===
+
+Only .html .css .js .json .xml .txt .svg .webmanifest files and _headers. Never write images (the photos already exist in img/). Nothing outside the blocks except, at the very end:
+
+=== SUMMARY ===
+<at most 6 lines about what you made or changed>
+=== END ===`;
+
+function parseSiteBlocks(text) {
+  const files = [];
+  const blocks = {};
+  let cur = null;
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const head = /^\s*=== (FILE: (.+?)|NOTES|SUMMARY) ===\s*$/.exec(line);
+    if (head) {
+      if (cur) (cur.file ? files.push(cur) : (blocks[cur.block] = cur.lines.join('\n').trim()));
+      cur = head[2] ? { file: head[2].trim().replace(/^\.?\/+/, ''), lines: [] } : { block: head[1].toLowerCase(), lines: [] };
+      continue;
+    }
+    if (/^\s*=== END ===\s*$/.test(line)) {
+      if (cur) (cur.file ? files.push(cur) : (blocks[cur.block] = cur.lines.join('\n').trim()));
+      cur = null;
+      continue;
+    }
+    if (cur) cur.lines.push(line);
+  }
+  if (cur?.file) { cur.truncated = true; files.push(cur); }
+  const unfence = s => {
+    const m = /^\s*```[\w-]*\n([\s\S]*?)\n```\s*$/.exec(s);
+    return m ? m[1] : s;
+  };
+  return { files: files.map(f => ({ path: f.file, content: unfence(f.lines.join('\n')).replace(/^\n+/, ''), truncated: Boolean(f.truncated) })), ...blocks };
+}
+
+async function webGemini(modelId, system, user, maxTokens) {
+  const key = requireApiKey();
+  const ids = [...new Set([modelId, 'gemini-flash-latest', ...ENHANCE_MODELS].filter(Boolean))];
+  let lastError;
+  for (const id of ids) {
+    for (const tokens of [maxTokens, 8192]) {
+      const request = {
+        systemInstruction: { parts: [{ text: system }] },
+        contents: [{ role: 'user', parts: [{ text: user }] }],
+        generationConfig: { temperature: 0.7, maxOutputTokens: tokens },
+      };
+      try {
+        const json = await generateContent(id, request, key, 10 * 60 * 1000);
+        const out = extractOutput(json);
+        return { text: out.text || '', model: id, usage: json.usageMetadata || null };
+      } catch (err) {
+        lastError = err;
+        if (err.status === 400 && /token/i.test(err.message) && tokens !== 8192) continue; // a smaller output budget
+        const missing = err.status === 404 || (err.status === 400 && /not found|not supported|unsupported/i.test(err.message));
+        if (!missing) throw err;
+        break;
+      }
+    }
+  }
+  throw lastError;
+}
+
+async function siteApiText(job, system, user, maxTokens) {
+  if (job.coder === 'gemini') return webGemini(job.model || WEB_GEMINI_MODELS[0][0], system, user, maxTokens);
+  const model = coderModels().find(m => m.id === job.model && m.provider !== 'gemini' && !m.svgOnly) || CODER_MODELS[0];
+  return { text: await runCoder(model, system, user, { maxTokens: Math.min(maxTokens, 16000) }), model: model.label, usage: null };
+}
+
+async function eachLimit(items, limit, fn) {
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) await fn(items[next++]);
+  }));
+}
+
+// The current text files of a site, for an API coder that changes them.
+async function siteContextText(id, maxChars) {
+  const files = (await listSiteFiles(id)).filter(f => /\.(html|css|js|json|xml|txt|webmanifest)$/i.test(f.path) && !/^js\/fx-(engine|live|effect)\.js$/.test(f.path));
+  files.sort((a, b) => (/\.html$/.test(a.path) ? 0 : /\.css$/.test(a.path) ? 1 : 2) - (/\.html$/.test(b.path) ? 0 : /\.css$/.test(b.path) ? 1 : 2));
+  let out = '';
+  for (const f of files) {
+    const text = await readSiteText(id, f.path);
+    const block = `=== FILE: ${f.path} ===\n${text}\n=== END ===\n\n`;
+    if (out.length + block.length > maxChars) { out += `(${f.path} left out – too much text)\n`; continue; }
+    out += block;
+  }
+  return out;
+}
+
+async function runApiCoder(job, site, system, brief, task) {
+  const sys = system + SITE_API_PROTOCOL;
+  const written = [];
+  const call = async (label, user, maxTokens) => {
+    if (job.cancelled) throw cancelledError();
+    siteLog(job, 'step', label);
+    const started = Date.now();
+    const res = await siteApiText(job, sys, user, maxTokens);
+    if (job.cancelled) throw cancelledError();
+    if (res.usage) {
+      job.usage = job.usage || { input: 0, output: 0 };
+      job.usage.input += Number(res.usage.promptTokenCount) || 0;
+      job.usage.output += (Number(res.usage.candidatesTokenCount) || 0) + (Number(res.usage.thoughtsTokenCount) || 0);
+    }
+    siteLog(job, 'text', `${res.model} answered in ${Math.round((Date.now() - started) / 1000)} s`);
+    return res.text;
+  };
+  const save = async (text, only) => {
+    const blocks = parseSiteBlocks(text);
+    for (const f of blocks.files) {
+      if (only && !only(f.path)) continue;
+      if (f.truncated) { siteLog(job, 'text', `${f.path} was cut off – left out`); continue; }
+      if (!sitePathOk(f.path) || !SITE_API_FILE_RE.test(f.path) || /^js\/fx-(engine|live|effect)\.js$/.test(f.path)) { siteLog(job, 'text', `Left out ${f.path} (not allowed)`); continue; }
+      await writeSiteText(site.id, f.path, f.content);
+      siteLog(job, 'tool', `Writing ${f.path}`);
+      job.files.add(f.path);
+      written.push(f.path);
+    }
+    return blocks;
+  };
+  if (job.mode !== 'build') {
+    const context = await siteContextText(site.id, 180000);
+    const out = await save(await call(job.mode === 'fix' ? 'Fixing the problems' : 'Making the change', `${brief}\n\n${task}\n\n## The website's current files\n${context}\nReturn ONLY the files you change – each one complete.`, 48000));
+    if (!written.length) throw httpError(502, 'The AI coder didn’t change any file.', { code: 'ai_empty', hint: 'Describe the change more precisely, or pick another AI coder.' });
+    return { summary: out.summary || `Changed ${written.join(', ')}.` };
+  }
+  const plan = await sitePagePlan(site);
+  const first = await save(await call('Designing the system: styles, scripts, header and footer', `${brief}\n\n${task}\n\n## Step 1 of 2 – the shared files\nWrite ONLY these files now: css/style.css (the complete design system for every page), js/main.js, favicon.svg, site.webmanifest, robots.txt and _headers.\nAfter them write\n=== NOTES ===\nthe exact header (with navigation to: ${plan.filter(p => !/^(404|odeslano|thank-you)\.html$/.test(p.file)).map(p => `${p.name} → ${p.file === 'index.html' ? '/' : p.file.replace(/\.html$/, '')}`).join(', ')}) and footer HTML every page must use, the <head> boilerplate (fonts, intro script, favicon, manifest), and the CSS class names and section patterns to use\n=== END ===`, 32000));
+  if (!written.includes('css/style.css')) throw httpError(502, 'The AI coder didn’t write the stylesheet.', { code: 'ai_empty', hint: 'Try again, or pick another AI coder.' });
+  const css = (await readSiteText(site.id, 'css/style.css')).slice(0, 45000);
+  const notes = String(first.notes || '').slice(0, 15000);
+  await eachLimit(plan, 2, async page => {
+    await save(await call(`Writing ${page.file}`, `${brief}\n\n## Step 2 of 2 – one page\nWrite ONLY the page ${page.file} (“${page.name}”)${page.what ? ` – ${page.what}` : ''}. A complete page: the full <head>, real content from the brief, the images that fit. Use the shared header, footer and CSS below exactly; page-only CSS may go in a small <style> block.\n\n## Shared header, footer and patterns\n${notes || '(none – follow the CSS)'}\n\n## css/style.css\n${css}`, 24000),
+    p => p === page.file || (/^js\/[\w-]+\.js$/.test(p) && p !== 'js/main.js'));
+  });
+  const missing = plan.filter(p => !written.includes(p.file)).map(p => p.file);
+  if (missing.length) siteLog(job, 'text', `Not written: ${missing.join(', ')} – ask for them in a change.`);
+  return { summary: first.summary || `Built ${plan.length - missing.length} pages: ${plan.filter(p => written.includes(p.file)).map(p => p.name).join(', ')}.` };
+}
+
+// The test coder: a small, valid sample site without any AI (HOMBRESAI_FAKE_CODER=1).
+async function runFakeCoder(job, site) {
+  const esc = s => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const hero = (await listSiteFiles(site.id)).find(f => /^img\/.+\.(webp|jpe?g|png)$/i.test(f.path));
+  const head = (title, desc) => `<!doctype html>\n<html lang="${site.lang}">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n<title>${esc(title)}</title>\n<meta name="description" content="${esc(desc)}">\n<link rel="canonical" href="https://example.com/">\n<meta property="og:title" content="${esc(title)}">\n<meta property="og:image" content="https://example.com/${hero ? hero.path : 'favicon.svg'}">\n<meta name="onesto-page" content="${esc(title)}">\n<link rel="icon" href="favicon.svg">\n<link rel="stylesheet" href="css/style.css">\n<script src="js/main.js" defer></script>\n</head>\n<body>\n<a class="skip" href="#obsah">Skip to content</a>\n<header><a href="/" class="logo">${esc(site.name)}</a><nav aria-label="Main"><a href="/">Home</a> <a href="about">About</a></nav></header>\n`;
+  if (job.mode !== 'build') {
+    const index = await readSiteText(site.id, 'index.html');
+    if (!index) throw httpError(400, 'Build the site first.');
+    await writeSiteText(site.id, 'index.html', index.replace('</main>', `<section class="note"><p data-edit="home.change.${Date.now().toString(36)}">${esc(job.instruction.slice(0, 300))}</p></section>\n</main>`));
+    siteLog(job, 'tool', 'Editing index.html');
+    return { summary: `Added a section to index.html: “${job.instruction.slice(0, 80)}”.` };
+  }
+  const files = {
+    'css/style.css': ':root{--ink:#111;--paper:#f4f1ea;--a:#3b5bdb;--pad:clamp(16px,3vw,48px)}\n*{box-sizing:border-box}body{margin:0;font:18px/1.6 system-ui,sans-serif;color:var(--ink);background:var(--paper)}\nheader,main,footer{padding:var(--pad)}header{display:flex;justify-content:space-between}nav a{margin-left:1em}\n.hero{min-height:60vh;display:grid;place-items:center;text-align:center;background:linear-gradient(160deg,#1b1f24,#0b0c0e);color:#fff;position:relative;overflow:hidden}\n.hero img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:.55}.hero div{position:relative}\n.skip{position:absolute;left:-999px}.skip:focus{left:8px;top:8px}\n',
+    'js/main.js': "document.documentElement.classList.add('ready');\n",
+    'favicon.svg': '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="6" fill="#111"/><text x="16" y="22" font-size="16" text-anchor="middle" fill="#fff" font-family="sans-serif">h</text></svg>\n',
+    'index.html': `${head(site.name, site.brief.description || site.name)}<main id="obsah">\n<section class="hero">${hero ? `<img src="${hero.path}" alt="${esc(site.name)}" width="1600" height="900" data-edit="home.hero.photo" data-edit-type="image" data-edit-label="Hero photo">` : ''}<div><h1 data-edit="home.hero.title" data-edit-label="Hero title">${esc(site.name)}</h1><p data-edit="home.hero.lead" data-edit-label="Hero text">${esc((site.brief.description || 'A website built by the hombresai test coder.').slice(0, 200))}</p><a href="about" data-edit="home.hero.cta" data-edit-type="link" data-edit-label="Hero button">About us</a></div></section>\n<ul class="list" data-edit="home.items" data-edit-type="list" data-edit-label="Items">\n<li data-edit-item><h3 data-edit-field="title">First</h3><p data-edit-field="text">One</p></li>\n<li data-edit-item><h3 data-edit-field="title">Second</h3><p data-edit-field="text">Two</p></li>\n</ul>\n</main>\n<footer><p data-edit="footer.contact" data-edit-label="Contact">[telefon]</p></footer>\n</body>\n</html>\n`,
+    'about.html': `${head(`About – ${site.name}`, `About ${site.name}`)}<main id="obsah">\n<h1 data-edit="about.title" data-edit-label="Title">About</h1>\n<div data-edit="about.body" data-edit-type="rich" data-edit-label="Text"><p>${esc(site.brief.content || 'The story.').slice(0, 400)}</p></div>\n</main>\n<footer><p data-edit="footer.contact" data-edit-label="Contact">[telefon]</p></footer>\n</body>\n</html>\n`,
+    '404.html': `${head(`Not found – ${site.name}`, 'Page not found')}<main id="obsah"><h1>Not found</h1><p><a href="/">Home</a></p></main>\n</body>\n</html>\n`,
+  };
+  for (const [rel, content] of Object.entries(files)) {
+    if (job.cancelled) throw cancelledError();
+    await sleep(Number(process.env.HOMBRESAI_FAKE_DELAY_MS) || 120);
+    await writeSiteText(site.id, rel, content);
+    siteLog(job, 'tool', `Writing ${rel}`);
+    job.files.add(rel);
+  }
+  return { summary: 'A two-page sample site made by the test coder.' };
+}
+
+async function readEffectSource(id) {
+  const m = /^(custom\/)?([\w-]{1,60})$/.exec(String(id || ''));
+  if (!m) return '';
+  try { return await fsp.readFile(path.join(m[1] ? CUSTOM_EFFECTS_DIR : EFFECTS_DIR, `${m[2]}.glsl`), 'utf8'); } catch { return ''; }
+}
+
+// The live effect kit: the Effects engine, the chosen effect and a small runtime (site-kit/fx-live.js).
+async function writeEffectKit(site, job) {
+  const e = site.brief.effect;
+  const source = await readEffectSource(e.id);
+  if (!source) {
+    siteLog(job, 'text', `The effect “${e.name || e.id}” wasn’t found – building without the live effect`);
+    site.brief.effect = null;
+    return;
+  }
+  const js = path.join(siteWww(site.id), 'js');
+  await fsp.mkdir(js, { recursive: true });
+  await writeIfChanged(path.join(js, 'fx-engine.js'), await fsp.readFile(path.join(PUBLIC_DIR, 'fx-engine.js')));
+  await writeIfChanged(path.join(js, 'fx-live.js'), await fsp.readFile(path.join(SITE_KIT_DIR, 'fx-live.js')));
+  const cfg = { id: e.id, name: e.name || e.id, source, params: e.params || {}, look: e.look || {}, text: site.name || '' };
+  await writeIfChanged(path.join(js, 'fx-effect.js'), `/* hombresai Effects – “${String(cfg.name).replace(/\*\//g, '')}” */\nwindow.HOMBRESAI_FX = ${JSON.stringify(cfg).replace(/</g, '\\u003c')};\n`);
+  siteLog(job, 'step', `Live effect “${cfg.name}” added (js/fx-*.js)`);
+}
+
+// unchanged files keep their date, so a rebuild reports only what really changed
+async function writeIfChanged(file, data) {
+  const buf = Buffer.isBuffer(data) ? data : Buffer.from(String(data));
+  const old = await fsp.readFile(file).catch(() => null);
+  if (old && old.equals(buf)) return false;
+  await writeFileSafe(file, buf);
+  return true;
+}
+
+const onestoTag = site => (site.onesto?.enabled && site.onesto.origin && /^[A-Za-z0-9_-]{16,24}$/.test(site.onesto.siteKey || '')
+  ? `<script src="${site.onesto.origin}/onesto.js" data-site="${site.onesto.siteKey}" defer></script>` : null);
+const ONESTO_SCRIPT_RE = /[ \t]*<script\b[^>]*\bsrc=["'][^"']*\/onesto\.js(?:\?[^"']*)?["'][^>]*>\s*<\/script>[ \t]*\r?\n?/gi;
+
+// After every build (and when the settings change): the Onesto connect script on every page, the real domain
+// instead of example.com, robots.txt and sitemap.xml.
+async function finishSite(site) {
+  const files = await listSiteFiles(site.id);
+  const tag = onestoTag(site);
+  const html = files.filter(f => /\.html?$/i.test(f.path));
+  for (const f of files.filter(x => /\.(html?|xml|txt|webmanifest|json)$/i.test(x.path) && !/^js\/fx-/.test(x.path))) {
+    const file = siteFile(site.id, f.path);
+    let text;
+    try { text = await fsp.readFile(file, 'utf8'); } catch { continue; }
+    const before = text;
+    if (/\.html?$/i.test(f.path)) {
+      text = text.replace(ONESTO_SCRIPT_RE, '');
+      if (tag) text = /<\/body>/i.test(text) ? text.replace(/<\/body>/i, `${tag}\n</body>`) : `${text}\n${tag}\n`;
+    }
+    if (site.url) text = text.split('https://example.com').join(site.url);
+    if (text !== before) await writeFileSafe(file, text);
+  }
+  const base = site.url || 'https://example.com';
+  if (!files.some(f => f.path === 'robots.txt')) await writeSiteText(site.id, 'robots.txt', `User-agent: *\nAllow: /\n\nSitemap: ${base}/sitemap.xml\n`);
+  if (!files.some(f => f.path === 'sitemap.xml') && html.length) {
+    const skip = /^(404|odeslano|thank-you|dekujeme)\.html$/i;
+    const urls = html.filter(f => !skip.test(f.path)).map(f => `  <url><loc>${base}/${f.path === 'index.html' ? '' : f.path.replace(/(?:^|\/)index\.html$/, '').replace(/\.html$/, '')}</loc></url>`);
+    await writeSiteText(site.id, 'sitemap.xml', `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join('\n')}\n</urlset>\n`);
+  }
+  return { pages: html.length };
+}
+
+async function runSiteJob(job, site) {
+  const label = { claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini', free: 'a free model', fake: 'the test coder' }[job.coder] || job.coder;
+  try {
+    siteLog(job, 'step', job.mode === 'build' ? `Building “${site.name}” with ${label}` : job.mode === 'fix' ? `Fixing the problems with ${label}` : `Changing the website with ${label}`);
+    await fsp.mkdir(siteWww(site.id), { recursive: true });
+    const before = await snapshotSite(site.id);
+    if (site.brief.effect) await writeEffectKit(site, job);
+    const system = await siteSkillsText(site);
+    const brief = await siteBriefText(site);
+    const task = siteTaskText(site, job);
+    const buildDir = path.join(siteDir(site.id), '.build');
+    await fsp.mkdir(buildDir, { recursive: true });
+    const systemFile = path.join(buildDir, 'skills.md');
+    await fsp.writeFile(systemFile, system);
+    await fsp.writeFile(path.join(buildDir, 'brief.md'), `${brief}\n\n${task}\n`);
+    let r;
+    if (job.coder === 'claude') r = await runClaudeCoder(job, site, `${brief}\n\n${task}`, systemFile);
+    else if (job.coder === 'codex') r = await runCodexCoder(job, site, `${system}\n\n${brief}\n\n${task}`);
+    else if (job.coder === 'fake') r = await runFakeCoder(job, site);
+    else r = await runApiCoder(job, site, system, brief, task);
+    if (job.cancelled) throw cancelledError();
+    siteLog(job, 'step', 'Finishing: Onesto connect script, domain, sitemap');
+    const fin = await finishSite(site);
+    const changed = await changedFiles(site.id, before);
+    for (const f of changed) job.files.add(f);
+    const seconds = Math.round((Date.now() - job.started) / 1000);
+    await withSiteLock(site.id, async () => {
+      const fresh = await readSite(site.id).catch(() => site);
+      fresh.sessions = { ...(fresh.sessions || {}), ...(site.sessions || {}) };
+      fresh.brief.effect = site.brief.effect;
+      fresh.builds = [{ id: job.id, mode: job.mode, coder: job.coder, model: job.model, instruction: job.instruction.slice(0, 600), summary: String(r.summary || '').slice(0, 3000), costUsd: r.costUsd || 0, files: changed.length, seconds, at: new Date().toISOString() }, ...(fresh.builds || [])].slice(0, 40);
+      fresh.pages = fin.pages;
+      await writeSite(fresh);
+    });
+    Object.assign(job, { summary: String(r.summary || ''), costUsd: r.costUsd || 0, status: 'done' });
+    siteLog(job, 'done', `Done in ${seconds >= 90 ? `${Math.round(seconds / 60)} min` : `${seconds} s`} – ${changed.length} ${changed.length === 1 ? 'file' : 'files'} written or changed.`);
+    console.log(`  ✓ Website “${site.name}” (${label}): ${job.mode}, ${changed.length} files, ${seconds} s`);
+  } catch (err) {
+    job.status = job.cancelled ? 'cancelled' : 'error';
+    job.error = job.cancelled ? { message: 'Stopped.' } : describeError(err);
+    siteLog(job, 'error', job.cancelled ? 'Stopped.' : `${job.error.message}${job.error.hint ? ` ${job.error.hint}` : ''}`);
+    if (!job.cancelled && !err.httpStatus) console.error('  ! Website build failed:', err);
+  } finally {
+    job.finishedAt = new Date().toISOString();
+    job.child = null;
+  }
+}
+
+// A “Build website” node run on the server (Claude's run_node_graph): the brief from the graph, the connected
+// images into img/, then the build.
+async function runSiteNode(graph, node) {
+  const c = NodesCore.compile(graph, { target: node.id });
+  const fields = NodesCore.siteFields(c.site, node.values);
+  if (!fields.name) throw httpError(400, 'Connect a Site brief node with the website’s name to “Build website”.');
+  let site = SITE_ID_RE.test(node.values.siteId || '') ? await readSite(node.values.siteId).catch(() => null) : null;
+  const { coder, ...rest } = fields;
+  if (site) {
+    const id = site.id;
+    site = await withSiteLock(id, async () => {
+      const fresh = await readSite(id);
+      Object.assign(fresh, cleanSiteFields({ ...rest, brief: { ...rest.brief, pages: rest.brief.pages.length ? rest.brief.pages : undefined } }, fresh));
+      await writeSite(fresh);
+      return fresh;
+    });
+  } else {
+    site = (await handleSiteCreate({ ...rest, coder })).site;
+    node.values.siteId = site.id;
+    const graphs = await loadGraphs();
+    const stored = graphs.get(graph.id);
+    const n = stored?.nodes.find(x => x.id === node.id);
+    if (n) { n.values.siteId = site.id; await saveGraphs(); }
+  }
+  let i = 0;
+  for (const entry of c.inputs.assets || []) {
+    const ref = await nodeImageRef(entry, graph, 0);
+    const slot = i === 0 ? 'hero' : `image-${i + 1}`;
+    i++;
+    if (ref?.itemId) await siteImageFromItem(site, ref.itemId, slot);
+    else if (entry.image?.itemId) await siteImageFromItem(site, entry.image.itemId, slot);
+    else if (ref?.path && /^refs\/[\w.-]+$/.test(ref.path)) {
+      const buf = await fsp.readFile(path.join(CACHE_DIR, ref.path));
+      await handleSiteFileWrite(site.id, { path: `img/${slot}${path.extname(ref.path)}`, data: buf.toString('base64'), slot });
+    }
+  }
+  const res = await handleSiteBuild(site.id, { mode: 'build', coder: coder.id, model: coder.model });
+  return { siteId: site.id, job: res.job, preview: `http://${site.id}.localhost:${serverPort}/`, message: 'The website is being built – it opens in hombresai’s Web studio; check its progress there.' };
+}
+
+// ── Serving: the preview and the ZIP ──
+
+const SITE_PREFIX_ATTRS = /(\s(?:href|src|action|poster|data-fx-image)\s*=\s*["'])\/(?!\/)/gi;
+
+async function serveSite(req, res, id, rel, { prefix = '' } = {}) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405); res.end(); return; }
+  if (!SITE_ID_RE.test(id)) return sendText(res, 404, 'Not found');
+  const base = siteWww(id);
+  let p;
+  try { p = decodeURIComponent(rel || '/'); } catch { return sendText(res, 400, 'Bad request'); }
+  if (p.includes('\0')) return sendText(res, 400, 'Bad request');
+  if (p.endsWith('/')) p += 'index.html';
+  const inside = r => {
+    const full = path.resolve(base, r.replace(/^[/\\]+/, ''));
+    return full.startsWith(base + path.sep) && !full.slice(base.length + 1).split(path.sep).some(seg => seg.startsWith('.') && seg !== '.htaccess') ? full : null;
+  };
+  const candidates = [p];
+  if (!path.posix.extname(p)) candidates.push(`${p}.html`, `${p}/index.html`); // clean URLs, like Cloudflare Pages
+  let file = null;
+  let stat = null;
+  let status = 200;
+  for (const c of candidates) {
+    const f = inside(c);
+    const s = f && await fsp.stat(f).catch(() => null);
+    if (s?.isFile()) { file = f; stat = s; break; }
+  }
+  if (!file) {
+    const f = inside('404.html');
+    const s = f && await fsp.stat(f).catch(() => null);
+    if (!s?.isFile()) return sendText(res, 404, 'Not found');
+    file = f; stat = s; status = 404;
+  }
+  const ext = path.extname(file).slice(1).toLowerCase();
+  const headers = { 'Content-Type': MIME_BY_EXT[ext] || 'application/octet-stream', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Accept-Ranges': 'bytes' };
+  // served from the app's own address: a sandbox keeps the site's scripts away from the app
+  if (prefix) headers['Content-Security-Policy'] = 'sandbox allow-scripts allow-forms allow-popups allow-modals';
+  if (prefix && (ext === 'html' || ext === 'htm' || ext === 'css')) {
+    const text = (await fsp.readFile(file, 'utf8')).replace(SITE_PREFIX_ATTRS, `$1${prefix}/`).replace(/url\(\s*(["']?)\/(?!\/)/gi, `url($1${prefix}/`);
+    const buf = Buffer.from(text, 'utf8');
+    res.writeHead(status, { ...headers, 'Content-Length': buf.length });
+    res.end(req.method === 'HEAD' ? undefined : buf);
+    return;
+  }
+  const total = stat.size;
+  const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
+  if (range && (range[1] || range[2]) && status === 200) {
+    const start = range[1] === '' ? Math.max(0, total - Number(range[2])) : Number(range[1]);
+    const end = Math.min(total - 1, range[1] !== '' && range[2] !== '' ? Number(range[2]) : total - 1);
+    if (start >= total || end < start) { res.writeHead(416, { 'Content-Range': `bytes */${total}` }); res.end(); return; }
+    res.writeHead(206, { ...headers, 'Content-Range': `bytes ${start}-${end}/${total}`, 'Content-Length': end - start + 1 });
+    if (req.method === 'HEAD') { res.end(); return; }
+    fs.createReadStream(file, { start, end }).on('error', () => res.destroy()).pipe(res);
+    return;
+  }
+  res.writeHead(status, { ...headers, 'Content-Length': total });
+  if (req.method === 'HEAD') { res.end(); return; }
+  fs.createReadStream(file).on('error', () => res.destroy()).pipe(res);
+}
+
+// A ZIP without compression (the pictures are compressed already) – no libraries needed.
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+function zipStore(entries) {
+  const parts = [];
+  const central = [];
+  let offset = 0;
+  for (const e of entries) {
+    const name = Buffer.from(e.name, 'utf8');
+    const crc = crc32(e.data);
+    const d = e.mtime || new Date();
+    const time = (d.getHours() << 11) | (d.getMinutes() << 5) | Math.floor(d.getSeconds() / 2);
+    const date = ((Math.max(1980, d.getFullYear()) - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4); local.writeUInt16LE(0x0800, 6); local.writeUInt16LE(0, 8);
+    local.writeUInt16LE(time, 10); local.writeUInt16LE(date, 12); local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(e.data.length, 18); local.writeUInt32LE(e.data.length, 22); local.writeUInt16LE(name.length, 26); local.writeUInt16LE(0, 28);
+    parts.push(local, name, e.data);
+    const cen = Buffer.alloc(46);
+    cen.writeUInt32LE(0x02014b50, 0); cen.writeUInt16LE(20, 4); cen.writeUInt16LE(20, 6); cen.writeUInt16LE(0x0800, 8); cen.writeUInt16LE(0, 10);
+    cen.writeUInt16LE(time, 12); cen.writeUInt16LE(date, 14); cen.writeUInt32LE(crc, 16); cen.writeUInt32LE(e.data.length, 20);
+    cen.writeUInt32LE(e.data.length, 24); cen.writeUInt16LE(name.length, 28); cen.writeUInt32LE(offset, 42);
+    central.push(cen, name);
+    offset += 30 + name.length + e.data.length;
+  }
+  const size = central.reduce((s, b) => s + b.length, 0);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(entries.length, 8); end.writeUInt16LE(entries.length, 10);
+  end.writeUInt32LE(size, 12); end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...parts, ...central, end]);
+}
+
+async function serveSiteZip(req, res, id, part) {
+  let site;
+  try { site = await readSite(id); } catch { return sendText(res, 404, 'Not found'); }
+  const entries = [];
+  if (part === 'onesto') {
+    const dir = path.join(siteDir(id), 'onesto');
+    for (const name of (await fsp.readdir(dir).catch(() => [])).filter(n => /^onesto-[\w-]+\.json$/.test(n))) {
+      const file = path.join(dir, name);
+      const st = await fsp.stat(file);
+      entries.push({ name, data: await fsp.readFile(file), mtime: st.mtime });
+    }
+  } else {
+    for (const f of await listSiteFiles(id)) entries.push({ name: f.path, data: await fsp.readFile(siteFile(id, f.path)), mtime: new Date(f.mtime) });
+  }
+  if (!entries.length) return sendText(res, 404, part === 'onesto' ? 'Export the Onesto schemas first.' : 'The website has no files yet.');
+  const zip = zipStore(entries);
+  const name = `${slugify(site.name) || id}${part === 'onesto' ? '-onesto' : ''}.zip`;
+  res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Length': zip.length, 'Content-Disposition': `attachment; filename="${name}"`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+  res.end(req.method === 'HEAD' ? undefined : zip);
+}
+
 // ── HTTP server ─────────────────────────────────────────────────────────────
 
 const routes = [
   ['GET', /^\/api\/ping$/, () => ({ app: 'hombresai' })],
+  ['GET', /^\/api\/web\/info$/, () => handleWebInfo()],
+  ['POST', /^\/api\/web\/coders\/refresh$/, async () => ({ coders: await webCoders({ refresh: true }) })],
+  ['POST', /^\/api\/web\/skills\/install$/, () => handleWebInstallSkills()],
+  ['POST', /^\/api\/web\/skills\/open$/, () => handleWebSkillsOpen()],
+  ['GET', /^\/api\/sites$/, () => handleSitesList()],
+  ['POST', /^\/api\/sites$/, body => handleSiteCreate(body)],
+  ['GET', /^\/api\/sites\/jobs\/(w[a-z0-9]+)$/, (body, m) => handleSiteJob(m[1])],
+  ['POST', /^\/api\/sites\/jobs\/(w[a-z0-9]+)\/cancel$/, (body, m) => handleSiteJobCancel(m[1])],
+  ['GET', /^\/api\/sites\/(s[a-z0-9]+)$/, (body, m) => handleSiteGet(m[1])],
+  ['POST', /^\/api\/sites\/(s[a-z0-9]+)$/, (body, m) => handleSiteSave(m[1], body)],
+  ['POST', /^\/api\/sites\/(s[a-z0-9]+)\/delete$/, (body, m) => handleSiteDelete(m[1])],
+  ['POST', /^\/api\/sites\/(s[a-z0-9]+)\/build$/, (body, m) => handleSiteBuild(m[1], body)],
+  ['POST', /^\/api\/sites\/(s[a-z0-9]+)\/file$/, (body, m) => handleSiteFileRead(m[1], body)],
+  ['POST', /^\/api\/sites\/(s[a-z0-9]+)\/file\/write$/, (body, m) => handleSiteFileWrite(m[1], body)],
+  ['POST', /^\/api\/sites\/(s[a-z0-9]+)\/file\/delete$/, (body, m) => handleSiteFileDelete(m[1], body)],
+  ['POST', /^\/api\/sites\/(s[a-z0-9]+)\/from-item$/, async (body, m) => siteImageFromItem(await readSite(m[1]), body.itemId, body.slot || 'image')],
+  ['POST', /^\/api\/sites\/(s[a-z0-9]+)\/open$/, (body, m) => handleSiteOpen(m[1])],
+  ['POST', /^\/api\/sites\/(s[a-z0-9]+)\/onesto$/, (body, m) => handleSiteOnesto(m[1], body)],
+  ['POST', /^\/api\/sites\/(s[a-z0-9]+)\/onesto\/open$/, (body, m) => handleSiteOnestoOpen(m[1])],
   ['GET', /^\/api\/effects$/, () => handleEffectsList()],
   ['POST', /^\/api\/effects\/custom$/, body => handleEffectSave(body)],
   ['POST', /^\/api\/effects\/custom\/delete$/, body => handleEffectDelete(body)],
@@ -4009,6 +5446,13 @@ async function handleRequest(req, res, port) {
   // Protection against DNS rebinding and other websites: only our own origin is allowed.
   const allowed = [`127.0.0.1:${port}`, `localhost:${port}`];
   const host = String(req.headers.host || '').toLowerCase();
+  // a website from the Web studio on its own address (<id>.localhost): only its files, never the app or its API
+  const siteHost = /^(s[a-z0-9]{6,30})\.localhost:(\d+)$/.exec(host);
+  if (siteHost && Number(siteHost[2]) === port) {
+    let rel = '/';
+    try { rel = new URL(req.url, `http://${host}`).pathname; } catch { /* the root then */ }
+    return serveSite(req, res, siteHost[1], rel);
+  }
   if (!allowed.includes(host)) return sendJson(res, 403, { error: { message: 'Host not allowed.' } });
   const url = new URL(req.url, `http://${host}`);
   const { pathname } = url;
@@ -4071,6 +5515,11 @@ async function handleRequest(req, res, port) {
   }
   if (pathname.startsWith('/thumbs/')) return serveFile(req, res, THUMBS_DIR, pathname.slice('/thumbs/'.length), 'private, max-age=31536000, immutable');
   if (pathname.startsWith('/fxpresets/')) return serveFile(req, res, FX_PRESETS_DIR, pathname.slice('/fxpresets/'.length), 'private, max-age=31536000, immutable');
+  // a website under the app's address (thumbnails, and the preview in the web version) – sandboxed
+  const sitePath = /^\/sites\/(s[a-z0-9]{6,30})(\/.*)?$/.exec(pathname);
+  if (sitePath) return sitePath[2] ? serveSite(req, res, sitePath[1], sitePath[2], { prefix: `/sites/${sitePath[1]}` }) : redirect(res, `${pathname}/`);
+  const siteZip = /^\/sitezip\/(s[a-z0-9]{6,30})$/.exec(pathname);
+  if (siteZip) return serveSiteZip(req, res, siteZip[1], url.searchParams.get('part'));
   if (pathname.startsWith('/refs/')) return serveFile(req, res, REFS_DIR, pathname.slice('/refs/'.length), 'private, max-age=31536000, immutable');
   return serveFile(req, res, PUBLIC_DIR, pathname === '/' ? 'index.html' : pathname, 'no-cache');
 }

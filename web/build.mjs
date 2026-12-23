@@ -33,6 +33,13 @@ const builtin = {};
 for (const name of fs.readdirSync(path.join(ROOT, 'effects'))) {
   if (/\.(glsl|md)$/i.test(name)) builtin[`/app/effects/${name}`] = fs.readFileSync(path.join(ROOT, 'effects', name), 'utf8');
 }
+// Web studio: the website skills, and the live-effect kit copied into sites (the Effects engine + its runtime)
+for (const dir of fs.readdirSync(path.join(ROOT, 'web-skills'), { withFileTypes: true })) {
+  const file = path.join(ROOT, 'web-skills', dir.name, 'SKILL.md');
+  if (dir.isDirectory() && fs.existsSync(file)) builtin[`/app/web-skills/${dir.name}/SKILL.md`] = fs.readFileSync(file, 'utf8');
+}
+builtin['/app/site-kit/fx-live.js'] = fs.readFileSync(path.join(ROOT, 'site-kit', 'fx-live.js'), 'utf8');
+builtin['/app/public/fx-engine.js'] = fs.readFileSync(path.join(ROOT, 'public', 'fx-engine.js'), 'utf8');
 const plugins = [{
   name: 'hombresai-web',
   setup(b) {

@@ -94,7 +94,7 @@ function fxOnView(active) {
   }
   if (!fxs.engine) return;
   if (fxs.source?.kind === 'video' && fxs.wasPlaying) fxs.source.el.play().catch(() => {});
-  if (fxs.pendingItem) fxConsumePending();
+  if (fxs.pendingItem || fxs.pendingSite) fxConsumePending();
   else if (!fxs.source) fxLoadDefault();
   fxRenderStrip();
   fxReloadEffects({ quiet: true });
@@ -127,7 +127,7 @@ async function fxInit() {
     fxSelect(saved.key || 'waveform', { restore: true });
     fxHistorySync();
   }
-  if (fxs.pendingItem) fxConsumePending();
+  if (fxs.pendingItem || fxs.pendingSite) fxConsumePending();
   else if (!fxs.source) fxLoadDefault();
   fxRenderStrip();
   fxLoadPresets();
@@ -163,10 +163,64 @@ function fxOpenItem(item) {
 }
 
 function fxConsumePending() {
-  if (!fxs.engine || !fxs.pendingItem) return;
+  if (!fxs.engine) return;
+  if (fxs.pendingSite) {
+    const t = fxs.pendingSite;
+    fxs.pendingSite = null;
+    fxs.pendingItem = null;
+    fxClearReel();
+    fxLoadImageUrl(t.url, `${t.name}.webp`);
+    return;
+  }
+  if (!fxs.pendingItem) return;
   const item = fxs.pendingItem;
   fxs.pendingItem = null;
   fxLoadItem(item);
+}
+
+// Web studio → Effects → back: a website photo opens here, and “Save to web” renders the look (2400 px WebP)
+// over that photo's file in the site. The target stays until it's detached, so another photo can be styled for
+// the same slot too.
+function fxOpenForSite(target) {
+  fxs.siteTarget = target;
+  fxs.pendingSite = target;
+  fxUpdateSiteButton();
+  if (state.ui.view !== 'effects') setView('effects');
+  else fxConsumePending();
+}
+
+function fxUpdateSiteButton() {
+  const t = fxs.siteTarget;
+  const btn = $('#fxeSaveToSite');
+  if (!btn) return;
+  btn.hidden = !t;
+  $('#fxeSiteDetach').hidden = !t;
+  if (!t) return;
+  btn.title = `Render this look at 2400 px and use it as the photo “${t.slot}” of ${t.siteName}`;
+  btn.querySelector('span').textContent = `Save to web · ${t.slot}`;
+}
+
+async function fxSaveToSite() {
+  const t = fxs.siteTarget;
+  if (!t) return;
+  if (!fxs.engine || !fxs.source || !fxs.current) { toast('Open a photo first.', 'error'); return; }
+  if (fxs.source.kind !== 'image') { toast('Websites take photos here – pause on a still image, or open one.', 'error'); return; }
+  const btn = $('#fxeSaveToSite');
+  btn.disabled = true;
+  try {
+    const long = Math.max(fxs.design.width, fxs.design.height);
+    const blob = await fxRenderBlob(fxExportSize(2400 / long), 'image/webp');
+    const ext = blob.type === 'image/webp' ? 'webp' : blob.type === 'image/png' ? 'png' : 'jpg';
+    const res = await api(`/api/sites/${t.siteId}/file/write`, {
+      body: { path: `img/${t.slot}.${ext}`, data: await blobToBase64(blob), slot: t.slot, ratio: t.ratio, prompt: t.prompt || '' },
+    });
+    if (typeof webAfterExternalWrite === 'function') webAfterExternalWrite(t.siteId, res);
+    toast(`Saved as the photo “${t.slot}” of ${t.siteName}.`, 'success', { action: typeof webOpenSite === 'function' ? { label: 'Back to Web', onClick: () => webOpenSite(t.siteId) } : undefined });
+  } catch (err) {
+    toastError(err, 'Couldn’t save to the website');
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 function fxBindEvents() {
@@ -181,6 +235,8 @@ function fxBindEvents() {
   $('#fxeReelPrev').addEventListener('click', () => fxStepReel(-1));
   $('#fxeReelNext').addEventListener('click', () => fxStepReel(1));
   $('#fxeSavePresetBtn').addEventListener('click', fxSavePreset);
+  $('#fxeSaveToSite').addEventListener('click', fxSaveToSite);
+  $('#fxeSiteDetach').addEventListener('click', () => { fxs.siteTarget = null; fxUpdateSiteButton(); });
   // Ctrl+Z undo, Ctrl+Shift+Z / Ctrl+Y redo (text fields keep their own undo).
   document.addEventListener('keydown', e => {
     if (!(e.ctrlKey || e.metaKey) || e.altKey || !fxActive() || state.lightbox) return;
@@ -984,7 +1040,7 @@ async function fxLoadFile(file, { keepReel = false } = {}) {
   if (!keepReel) fxClearReel();
   const name = file.name || 'Pasted image';
   if (file.type.startsWith('video/') || FX_VIDEO_EXT.test(name)) {
-    fxLoadVideoUrl(URL.createObjectURL(file), name);
+    fxLoadVideoUrl(URL.createObjectURL(file), name, { blob: file });
     return;
   }
   if (fxNeedsConvert(file, name)) {
@@ -998,11 +1054,11 @@ async function fxLoadFile(file, { keepReel = false } = {}) {
       toast(`Couldn’t convert ${name} – it has no JPEG preview inside. Export it as JPG from the camera app first.`, 'error', { duration: 7000 });
       return;
     }
-    fxLoadImageUrl(URL.createObjectURL(blob), name.replace(/\.[^.]+$/, '') + '.jpg');
+    fxLoadImageUrl(URL.createObjectURL(blob), name.replace(/\.[^.]+$/, '') + '.jpg', null, { blob });
     return;
   }
   if (file.type.startsWith('image/') || FX_IMAGE_EXT.test(name)) {
-    fxLoadImageUrl(URL.createObjectURL(file), name);
+    fxLoadImageUrl(URL.createObjectURL(file), name, null, { blob: file });
   } else {
     toast('That isn’t an image or a video.', 'error');
   }
@@ -1136,15 +1192,23 @@ async function fxCaptureMedia() {
     const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.92));
     return blob ? { blob, kind: 'image', name } : null;
   };
+  const asJpeg = () => (s.kind === 'image' ? toJpeg(s.el, s.width, s.height, `${(s.name || 'Image').replace(/\.[^.]+$/, '')}.jpg`) : null);
   if (s.kind === 'camera') return toJpeg(s.el, s.width, s.height, 'Camera frame.jpg');
-  if (!s.url) return s.kind === 'image' ? toJpeg(s.el, s.width, s.height, `${(s.name || 'Image').replace(/\.[^.]+$/, '')}.jpg`) : null;
+  // Local files: the original File/Blob is kept on the source – the page's CSP (connect-src 'self')
+  // blocks fetch() on blob: URLs, so they can't be read back from the URL.
+  let blob = s.blob || null;
   try {
-    const blob = await (await fetch(s.url)).blob();
-    if (s.kind === 'image' && !FX_PRESET_IMAGE_TYPES.includes(fxMediaType(blob, s.name))) {
-      return toJpeg(s.el, s.width, s.height, `${(s.name || 'Image').replace(/\.[^.]+$/, '')}.jpg`);
+    if (!blob) {
+      if (!s.url || s.url.startsWith('blob:')) return asJpeg();
+      const res = await fetch(s.url);
+      if (!res.ok) return asJpeg();
+      blob = await res.blob();
     }
+    if (s.kind === 'image' && !FX_PRESET_IMAGE_TYPES.includes(fxMediaType(blob, s.name))) return asJpeg();
     return { blob, kind: s.kind, name: s.name };
-  } catch { return null; }
+  } catch {
+    try { return await asJpeg(); } catch { return null; }
+  }
 }
 
 async function fxSavePreset() {
@@ -1171,10 +1235,11 @@ async function fxSavePreset() {
     });
     fxs.presets.unshift(preset);
     fxRenderPresets();
-    const what = !preset.mediaKind ? '' : preset.mediaKind === 'video' ? ' with its video' : ' with its photo';
-    toast(tooBig
-      ? `Preset “${name}” saved – the video is over 45 MB, so only the look was kept.`
-      : `Preset “${name}” saved${what} ✓`, tooBig ? 'info' : 'success', { action: { label: 'Show', onClick: fxShowSaved } });
+    const kind = fxs.source?.kind === 'video' ? 'video' : 'photo';
+    const msg = tooBig ? `Preset “${name}” saved – the video is over 45 MB, so only the look was kept.`
+      : !preset.mediaKind ? `Preset “${name}” saved, but without its ${kind} (it couldn’t be read).`
+        : `Preset “${name}” saved with its ${preset.mediaKind === 'video' ? 'video' : 'photo'} ✓`;
+    toast(msg, preset.mediaKind ? 'success' : 'info', { action: { label: 'Show', onClick: fxShowSaved } });
   } catch (err) {
     toastError(err, 'Couldn’t save the preset');
   } finally {
@@ -1364,7 +1429,7 @@ function fxSetLoading(on) {
   $('#fxeViewport').classList.toggle('loading', on);
 }
 
-async function fxLoadImageUrl(url, name, itemId = null) {
+async function fxLoadImageUrl(url, name, itemId = null, { blob = null } = {}) {
   const token = ++fxs.loadToken;
   fxSetLoading(true);
   try {
@@ -1386,7 +1451,7 @@ async function fxLoadImageUrl(url, name, itemId = null) {
       w = el.width;
       hgt = el.height;
     }
-    fxSetSource({ kind: 'image', el, name, itemId, width: w, height: hgt, url });
+    fxSetSource({ kind: 'image', el, name, itemId, width: w, height: hgt, url, blob });
   } catch {
     if (url.startsWith('blob:')) URL.revokeObjectURL(url);
     if (token === fxs.loadToken) toast(`Couldn’t open ${name}.`, 'error');
@@ -1395,7 +1460,7 @@ async function fxLoadImageUrl(url, name, itemId = null) {
   }
 }
 
-async function fxLoadVideoUrl(url, name, { fallback = false } = {}) {
+async function fxLoadVideoUrl(url, name, { fallback = false, blob = null } = {}) {
   const token = ++fxs.loadToken;
   fxSetLoading(true);
   const v = document.createElement('video');
@@ -1410,7 +1475,7 @@ async function fxLoadVideoUrl(url, name, { fallback = false } = {}) {
       v.addEventListener('error', () => reject(new Error('unsupported')), { once: true });
     });
     if (token !== fxs.loadToken) return;
-    fxSetSource({ kind: 'video', el: v, name, itemId: null, width: v.videoWidth, height: v.videoHeight, url });
+    fxSetSource({ kind: 'video', el: v, name, itemId: null, width: v.videoWidth, height: v.videoHeight, url, blob });
     for (const ev of ['timeupdate', 'play', 'pause', 'volumechange', 'durationchange']) v.addEventListener(ev, fxUpdateTransport);
     v.addEventListener('durationchange', fxRenderTimeline);
     v.addEventListener('play', fxRequestRender);

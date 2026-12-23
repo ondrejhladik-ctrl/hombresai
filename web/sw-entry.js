@@ -5,7 +5,7 @@ import { vfsInit } from './shims/vfs.js';
 import { serverReady } from './shims/http.js';
 
 const SCOPE = new URL(self.registration.scope).pathname; // e.g. /hombresai/
-const SERVER_PATHS = /^\/(api|media|thumbs|refs|oauth)(\/|$)/;
+const SERVER_PATHS = /^\/(api|media|thumbs|refs|oauth|fxpresets|sites|sitezip)(\/|$)/;
 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', event => event.waitUntil(self.clients.claim()));

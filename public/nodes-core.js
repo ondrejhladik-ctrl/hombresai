@@ -154,6 +154,16 @@
 
   const REF_ROLES = [o('auto', 'Auto', ''), o('character', 'Character'), o('object', 'Object / product'), o('style', 'Style'), o('scene', 'Scene'), o('pose', 'Pose'), o('edit', 'Edit this')];
 
+  // websites (graph kind 'site'): the brief for the Web studio's AI coder
+  const SITE_TYPES = [o('restaurant', 'Restaurant & café'), o('band', 'Band & artist'), o('portfolio', 'Portfolio'), o('agency', 'Agency & studio'), o('product', 'Product launch'), o('event', 'Event & festival'), o('local', 'Local services'), o('personal', 'Personal & CV'), o('custom', 'Custom')];
+  const SITE_LANGS = [o('cs', 'Czech'), o('en', 'English'), o('sk', 'Slovak'), o('de', 'German'), o('pl', 'Polish'), o('fr', 'French'), o('es', 'Spanish'), o('it', 'Italian')];
+  const SITE_STYLES = [o('editorial', 'Editorial minimal'), o('cinematic', 'Dark cinematic'), o('swiss', 'Swiss grid'), o('organic', 'Warm organic'), o('luxury', 'Luxury serif'), o('brutalist', 'Bold brutalist'), o('playful', 'Playful colour'), o('tech', 'Tech gradient')];
+  const SITE_MOTION = [o('none', 'None'), o('subtle', 'Subtle'), o('rich', 'Rich')];
+  const SITE_CODERS = [
+    o('claude', 'Claude Code'), o('claude:fable', 'Claude Code · Fable'), o('claude:opus', 'Claude Code · Opus'), o('claude:sonnet', 'Claude Code · Sonnet'),
+    o('codex', 'Codex CLI'), o('gemini:gemini-pro-latest', 'Gemini Pro'), o('gemini:gemini-flash-latest', 'Gemini Flash'), o('free', 'Free open model'),
+  ];
+
   // ── Helpers ──────────────────────────────────────────────────────────────
 
   const find = (list, id) => list.find(x => String(x.id) === String(id));
@@ -173,6 +183,9 @@
 
   const SPEC_IN = [{ id: 'in', type: 'spec', multi: true, label: 'in' }];
   const SPEC_OUT = [{ id: 'out', type: 'spec', label: 'out' }];
+  const SITE_IN = [{ id: 'in', type: 'site', multi: true, label: 'in' }];
+  const SITE_OUT = [{ id: 'out', type: 'site', label: 'out' }];
+  const slug = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
 
   const CATEGORIES = [
     { id: 'input', label: 'Prompt & references' },
@@ -183,6 +196,7 @@
     { id: 'subject', label: 'Subject' },
     { id: 'motion', label: 'Motion (video)' },
     { id: 'audio', label: 'Sound (video)' },
+    { id: 'web', label: 'Website' },
     { id: 'output', label: 'Generate' },
     { id: 'utility', label: 'Utility' },
   ];
@@ -460,10 +474,69 @@
       chips: v => [clean(v.text).slice(0, 24)].filter(Boolean),
     },
     note: {
-      title: 'Note', category: 'utility', kinds: ['image', 'video'], inputs: [], outputs: [],
+      title: 'Note', category: 'utility', kinds: ['image', 'video', 'site'], inputs: [], outputs: [],
       help: 'A comment on the canvas – it is not sent anywhere.',
       fields: [{ id: 'text', label: 'Note', type: 'textarea', rows: 3, default: '' }],
       chips: () => [],
+    },
+    site_brief: {
+      title: 'Site brief', category: 'web', kinds: ['site'], inputs: SITE_IN, outputs: SITE_OUT,
+      help: 'What the website is: its name, type, language, pages and story. Every website graph starts with it.',
+      fields: [
+        { id: 'name', label: 'Name', type: 'text', default: '', placeholder: 'Bistro Vltava' },
+        { id: 'type', label: 'Site type', type: 'select', options: opts(SITE_TYPES), default: 'restaurant' },
+        { id: 'lang', label: 'Language', type: 'select', options: opts(SITE_LANGS), default: 'cs' },
+        { id: 'pages', label: 'Pages', type: 'text', default: '', placeholder: 'empty = the pages of the site type' },
+        { id: 'description', label: 'About', type: 'textarea', rows: 4, default: '', placeholder: 'Who it is, what they offer, for whom, what makes them different…' },
+        { id: 'url', label: 'Domain', type: 'text', default: '', placeholder: 'https://bistrovltava.cz' },
+      ],
+      build: v => ({ site: { name: clean(v.name), type: v.type, lang: v.lang, pages: clean(v.pages), description: clean(v.description), url: clean(v.url) } }),
+      chips: v => [clean(v.name).slice(0, 24) || 'no name', labelOf(SITE_TYPES, v.type), String(v.lang || '').toUpperCase()],
+    },
+    site_content: {
+      title: 'Facts & content', category: 'web', kinds: ['site'], inputs: SITE_IN, outputs: SITE_OUT,
+      help: 'Real facts the site must use – address, hours, prices, menu, team, contacts, social links. The AI never invents them.',
+      fields: [{ id: 'text', label: 'Facts', type: 'textarea', rows: 6, default: '', placeholder: 'Address: …\nOpen: Tue–Sun 11–22\nPhone: …' }],
+      build: v => (clean(v.text) ? { site: { content: [clean(v.text)] } } : {}),
+      chips: v => [clean(v.text) ? `${clean(v.text).split('\n').length} lines` : 'empty'],
+    },
+    site_style: {
+      title: 'Look & feel', category: 'web', kinds: ['site'], inputs: SITE_IN, outputs: SITE_OUT,
+      help: 'The art direction: style, brand colours, fonts and how much motion.',
+      fields: [
+        { id: 'style', label: 'Style', type: 'select', options: opts(SITE_STYLES), default: 'editorial' },
+        { id: 'colors', label: 'Brand colours', type: 'text', default: '', placeholder: '#0f0f0f, #f3efe6, #3b5bdb' },
+        { id: 'fonts', label: 'Fonts', type: 'text', default: '', placeholder: 'e.g. Fraunces + Inter (optional)' },
+        { id: 'motion', label: 'Motion', type: 'select', options: opts(SITE_MOTION), default: 'subtle' },
+        { id: 'notes', label: 'Notes', type: 'textarea', rows: 3, default: '', placeholder: 'Anything about the look – references, what to avoid…' },
+      ],
+      build: v => ({ site: { style: v.style, colors: clean(v.colors), fonts: clean(v.fonts), motion: v.motion, styleNotes: clean(v.notes) } }),
+      chips: v => [labelOf(SITE_STYLES, v.style), v.motion !== 'subtle' ? `${labelOf(SITE_MOTION, v.motion)} motion` : null],
+    },
+    site_effect: {
+      title: 'Live effect', category: 'web', kinds: ['site'], inputs: SITE_IN, outputs: SITE_OUT,
+      help: 'An effect from Effects rendered live (WebGL) over the hero image of the website. Without WebGL the plain image shows.',
+      fields: [{ id: 'effect', label: 'Effect', type: 'effect', default: '' }],
+      build: v => (clean(v.effect) ? { site: { effect: clean(v.effect) } } : {}),
+      chips: v => [clean(v.effect).replace(/^custom\//, '') || 'none'],
+    },
+    site_onesto: {
+      title: 'Onesto editing', category: 'web', kinds: ['site'], inputs: SITE_IN, outputs: SITE_OUT,
+      help: 'Lets the client edit texts, images and lists in Onesto: the coder marks them with data-edit, hombresai adds the connect script and exports the page schemas.',
+      fields: [
+        { id: 'enabled', label: 'Editable in Onesto', type: 'toggle', default: true },
+        { id: 'origin', label: 'Onesto address', type: 'text', default: '', placeholder: 'https://onesto.example.com' },
+        { id: 'siteKey', label: 'Website key', type: 'text', default: '', placeholder: 'from Nastavení webu (optional now)' },
+      ],
+      build: v => ({ site: { onesto: { enabled: v.enabled !== false, origin: clean(v.origin), siteKey: clean(v.siteKey) } } }),
+      chips: v => [v.enabled === false ? 'off' : clean(v.siteKey) ? 'connected' : 'on'],
+    },
+    site_form: {
+      title: 'Contact form', category: 'web', kinds: ['site'], inputs: SITE_IN, outputs: SITE_OUT,
+      help: 'The inquiry form posts to Web3Forms. Without a key the form gets a placeholder the client fills in later.',
+      fields: [{ id: 'web3forms', label: 'Web3Forms key', type: 'text', default: '', placeholder: 'access key (optional)' }],
+      build: v => ({ site: { web3forms: clean(v.web3forms) } }),
+      chips: v => [clean(v.web3forms) ? 'Web3Forms' : 'placeholder key'],
     },
     generate_image: {
       title: 'Generate image', category: 'output', kinds: ['image'], output: 'image',
@@ -499,6 +572,17 @@
         const free = VIDEO_MODELS.find(m => m.id === v.model && m.free);
         return [free && free.label.replace(/ \(.*$/, ''), v.ratio, !free && v.resolution, `${v.duration} s`].filter(Boolean);
       },
+    },
+    build_site: {
+      title: 'Build website', category: 'output', kinds: ['site'], output: 'site',
+      inputs: [{ id: 'brief', type: 'site', multi: true, label: 'brief' }, { id: 'assets', type: 'image', multi: true, label: 'images' }],
+      outputs: [],
+      help: 'Builds the website: the connected images go into img/ (the first one is the hero), then the AI coder writes every page. The site opens in the Web studio.',
+      fields: [
+        { id: 'coder', label: 'AI coder', type: 'select', options: opts(SITE_CODERS), default: 'claude' },
+        { id: 'siteId', label: 'Website', type: 'hidden', default: '' },
+      ],
+      chips: v => [labelOf(SITE_CODERS, v.coder)],
     },
   };
 
@@ -638,7 +722,7 @@
     const graph = {
       id: String(g.id || `g${uid()}`).replace(/[^\w-]/g, '').slice(0, 40) || `g${uid()}`,
       name: String(g.name || 'Untitled').slice(0, 80),
-      kind: g.kind === 'video' ? 'video' : 'image',
+      kind: ['video', 'site'].includes(g.kind) ? g.kind : 'image',
       nodes,
       edges: [],
       formats: { prose: g.formats?.prose !== false, xml: g.formats?.xml !== false, json: g.formats?.json !== false, markdown: g.formats?.markdown !== false },
@@ -670,22 +754,106 @@
     return graph.nodes.filter(n => isOutput(n.type)).sort(byPosition);
   }
 
-  // The nodes that feed `target` (through spec ports), sources first. Without a target: every spec node.
-  function upstream(graph, target) {
+  // The nodes that feed `target` (through spec ports – or site ports for a website), sources first.
+  // Without a target: every node of that port type.
+  function upstream(graph, target, portType = 'spec') {
     const byId = new Map(graph.nodes.map(n => [n.id, n]));
     const order = [];
     const seen = new Set();
     const visit = id => {
       if (seen.has(id)) return;
       seen.add(id);
-      const parents = graph.edges.filter(e => e.to.node === id && portOf(byId.get(id)?.type, 'in', e.to.port)?.type === 'spec')
+      const parents = graph.edges.filter(e => e.to.node === id && portOf(byId.get(id)?.type, 'in', e.to.port)?.type === portType)
         .map(e => byId.get(e.from.node)).filter(Boolean).sort(byPosition);
       for (const p of parents) visit(p.id);
       order.push(id);
     };
     if (target) visit(target.id);
-    else graph.nodes.filter(n => NODE_TYPES[n.type]?.build).sort(byPosition).forEach(n => visit(n.id));
+    else graph.nodes.filter(n => NODE_TYPES[n.type]?.build && NODE_TYPES[n.type].outputs.some(p => p.type === portType)).sort(byPosition).forEach(n => visit(n.id));
     return order.map(id => byId.get(id)).filter(n => n && n !== target && NODE_TYPES[n.type]?.build);
+  }
+
+  // ── Websites: the site nodes merge into one brief for the Web studio ─────
+
+  function compileSite(g, target) {
+    const nodes = upstream(g, target, 'site');
+    const site = {};
+    const chips = [];
+    for (const n of nodes) {
+      const t = NODE_TYPES[n.type];
+      const r = t.build(n.values || {}) || {};
+      if (r.site) merge(site, r.site);
+      chips.push(...(t.chips?.(n.values || {}) || []));
+    }
+    const warnings = [];
+    if (!site.name) warnings.push('Connect a Site brief node with the website’s name.');
+    const used = new Set(nodes.map(n => n.id));
+    const loose = target ? g.nodes.filter(n => NODE_TYPES[n.type]?.kinds.includes('site') && NODE_TYPES[n.type].build && !used.has(n.id)).length : 0;
+    if (loose) warnings.push(`${loose} website ${loose === 1 ? 'node isn’t' : 'nodes aren’t'} connected to “Build website” and ${loose === 1 ? 'is' : 'are'} left out.`);
+    const markdown = siteSummary(site, target ? target.values : null);
+    const json = JSON.stringify(site, null, 2);
+    return {
+      kind: 'site',
+      target: target ? target.id : null,
+      prompt: markdown,
+      addition: '',
+      parts: { base: site.name || '', prose: markdown, xml: '', json, markdown },
+      spec: site,
+      site,
+      settings: target ? { ...target.values } : null,
+      inputs: imageInputs(g, target),
+      chips: [...new Set(chips.filter(Boolean))],
+      warnings,
+      nodes: nodes.map(n => n.id),
+    };
+  }
+
+  // The site the Web studio creates from a compiled brief (and the Build website node's settings).
+  function siteFields(site = {}, values = {}) {
+    const [coder, ...model] = String(values?.coder || 'claude').split(':');
+    const names = String(site.pages || '').split(/[,\n]/).map(clean).filter(Boolean).slice(0, 20);
+    const pages = names.map((name, i) => ({ id: i === 0 ? 'index' : slug(name) || `page-${i + 1}`, name }));
+    const effect = clean(site.effect);
+    return {
+      name: clean(site.name),
+      type: site.type || 'custom',
+      lang: site.lang || 'cs',
+      url: clean(site.url),
+      brief: {
+        description: clean(site.description),
+        content: (Array.isArray(site.content) ? site.content : [site.content]).map(clean).filter(Boolean).join('\n\n'),
+        pages,
+        style: site.style || 'editorial',
+        styleNotes: clean(site.styleNotes),
+        colors: clean(site.colors),
+        fonts: clean(site.fonts),
+        motion: site.motion || 'subtle',
+        web3forms: clean(site.web3forms),
+        effect: effect ? { id: effect, name: effect.replace(/^custom\//, '') } : null,
+      },
+      onesto: site.onesto ? { enabled: site.onesto.enabled !== false, origin: clean(site.onesto.origin), siteKey: clean(site.onesto.siteKey) } : { enabled: true, origin: '', siteKey: '' },
+      coder: { id: coder || 'claude', model: model.join(':') },
+    };
+  }
+
+  function siteSummary(site, values) {
+    const f = siteFields(site, values || {});
+    const b = f.brief;
+    const lines = [`# ${f.name || 'Untitled website'}`, ''];
+    lines.push(`- **Type:** ${labelOf(SITE_TYPES, f.type) || f.type}`);
+    lines.push(`- **Language:** ${labelOf(SITE_LANGS, f.lang) || f.lang}`);
+    lines.push(`- **Pages:** ${b.pages.length ? b.pages.map(p => p.name).join(', ') : 'the pages of the site type'}`);
+    if (f.url) lines.push(`- **Domain:** ${f.url}`);
+    lines.push(`- **Style:** ${labelOf(SITE_STYLES, b.style) || b.style}${b.motion ? ` · ${labelOf(SITE_MOTION, b.motion)} motion` : ''}`);
+    if (b.colors) lines.push(`- **Colours:** ${b.colors}`);
+    if (b.fonts) lines.push(`- **Fonts:** ${b.fonts}`);
+    if (b.effect) lines.push(`- **Live effect:** ${b.effect.name}`);
+    lines.push(`- **Onesto:** ${f.onesto.enabled ? (f.onesto.siteKey ? 'editable, connected' : 'editable (connect it in the Web studio)') : 'off'}`);
+    if (values) lines.push(`- **AI coder:** ${labelOf(SITE_CODERS, values.coder) || values.coder}`);
+    if (b.description) lines.push('', '## About', b.description);
+    if (b.content) lines.push('', '## Facts & content', b.content);
+    if (b.styleNotes) lines.push('', '## Look notes', b.styleNotes);
+    return lines.join('\n');
   }
 
   function imageInputs(graph, target) {
@@ -712,7 +880,9 @@
     const outputs = outputNodes(g);
     const ownKind = outputs.find(n => NODE_TYPES[n.type].output === (g.kind || 'image'));
     const target = options.target === null ? null : (options.target ? g.nodes.find(n => n.id === options.target) : ownKind || outputs[0]) || null;
-    const kind = options.only || (target ? (NODE_TYPES[target.type].output === 'video' ? 'video' : 'image') : (g.kind || 'image'));
+    // a website: the site nodes make a brief instead of a prompt
+    if (target ? NODE_TYPES[target.type].output === 'site' : options.target !== null && g.kind === 'site') return compileSite(g, target);
+    const kind = options.only || (target ? (NODE_TYPES[target.type].output === 'video' ? 'video' : 'image') : (g.kind === 'video' ? 'video' : 'image'));
     // `skip`: node types to leave out (Create skips the graph's own Prompt); `only`: keep nodes made for that kind
     const skip = new Set(options.skip || []);
     const nodes = upstream(g, target).filter(n => !skip.has(n.type) && (!options.only || NODE_TYPES[n.type].kinds.includes(options.only)));
@@ -780,7 +950,7 @@
     const parts = { base, prose: sentences.join(' '), xml, json, markdown };
     // nodes that feed no output at all (a node feeding another output isn't unused)
     const used = new Set(outputs.flatMap(out => upstream(g, out)).map(n => n.id));
-    const unconnected = target ? g.nodes.filter(n => NODE_TYPES[n.type]?.build && !used.has(n.id)).length : 0;
+    const unconnected = target ? g.nodes.filter(n => NODE_TYPES[n.type]?.build && NODE_TYPES[n.type].outputs.some(p => p.type === 'spec') && !used.has(n.id)).length : 0;
     if (unconnected) warnings.push(`${unconnected} ${unconnected === 1 ? 'node isn’t' : 'nodes aren’t'} connected to “${NODE_TYPES[target.type].title}” and ${unconnected === 1 ? 'is' : 'are'} left out.`);
     return {
       kind,
@@ -934,6 +1104,18 @@
         ['gv', 'generate_video', 920, 160, { ratio: '16:9', resolution: '720p', duration: '6' }],
       ], [['p', 'l'], ['l', 'gi', 'spec'], ['p', 'm'], ['m', 'au'], ['au', 'gv', 'spec'], ['gi', 'gv', 'first', 'image']]),
     },
+    {
+      id: 'website', name: 'Website · AI built', kind: 'site',
+      build: () => template('Website · AI built', 'site', [
+        ['b', 'site_brief', 0, 0, { name: 'Bistro Vltava', type: 'restaurant', lang: 'cs', description: 'A modern Czech bistro by the river in Prague – a seasonal lunch menu, natural wines and a terrace with a view of the castle.' }],
+        ['c', 'site_content', 0, 470, { text: 'Address: [adresa]\nOpen: Tue–Sun 11:00–22:00\nPhone: [telefon]\nE-mail: [e-mail]\nInstagram: [instagram]' }],
+        ['s', 'site_style', 330, 0, { style: 'editorial', colors: '#14110f, #f4efe6, #5b6b4e', motion: 'subtle' }],
+        ['o', 'site_onesto', 330, 430, { enabled: true }],
+        ['p', 'prompt', 660, 430, { text: 'Atmospheric interior of a modern riverside bistro at golden hour, set tables, warm light, editorial food-magazine photography, no text' }],
+        ['gi', 'generate_image', 990, 430, { ratio: '16:9', size: '2K', count: '1' }],
+        ['w', 'build_site', 1320, 140, { coder: 'claude' }],
+      ], [['b', 'w', 'brief'], ['c', 'w', 'brief'], ['s', 'w', 'brief'], ['o', 'w', 'brief'], ['p', 'gi', 'spec'], ['gi', 'w', 'assets', 'image']]),
+    },
   ];
 
   return {
@@ -942,6 +1124,13 @@
     CATEGORIES,
     TEMPLATES,
     VIDEO_MODELS,
+    SITE_TYPES,
+    SITE_LANGS,
+    SITE_STYLES,
+    SITE_MOTION,
+    SITE_CODERS,
+    siteFields,
+    siteSummary,
     newGraph,
     newNode,
     defaults,
