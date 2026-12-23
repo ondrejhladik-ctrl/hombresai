@@ -1879,7 +1879,199 @@
     "hombresai:builtin-files"() {
       init_define_process_env();
       init_globals();
-      BUILTIN = { "/app/effects/README.md": '# hombresai effects\n\nEvery file in this folder is one effect for the **Effects** section of hombresai. Effects are small GPU programs\n(GLSL ES 3.00 fragment shaders) that run live in the browser on images, videos and the camera \u2013 no AI, no cost.\n\n- `effects/*.glsl` \u2013 the effects that come with the app.\n- `effects/custom/*.glsl` \u2013 your own effects (made with the AI coder, saved from the code editor, or written by hand).\n  The app reloads them whenever you come back to its window, so you can edit them in any editor or coding agent.\n\n## File structure\n\n```glsl\n// @name Neon Lines\n// @category Lines\n// @description One sentence that explains the look.\n// @palette violet\n// @finish glow=0.5 glowSize=16\n// @preset name="Acid Variant" uSpacing=6 palette=acid glow=0.3\n\nuniform float uSpacing;  // @param label="Line spacing" min=2 max=40 step=0.5 default=7\nuniform bool uPaper;     // @param label="Ink on paper" default=false\n\nvec4 effect(vec2 uv) {\n  vec3 c = imgCell(uv, uSpacing).rgb;       // colour of the image around this pixel\n  float t = inkAmount(luma(c));             // 0..1, how much ink this area gets\n  float d = abs(fract(uv.y * uSize.y / uSpacing) - 0.5);\n  return vec4(ink(t, c), cover(d, 0.5 * t)); // rgb = ink colour, a = coverage (0 = background)\n}\n```\n\nThe app wraps the file with the shared header listed below and calls `effect(vUv)` for every pixel.\nDo not write `#version`, `precision`, `main()` or redeclare anything from the header.\n\n### Metadata comments (all optional except @name)\n\n| Line | Meaning |\n|---|---|\n| `// @name \u2026` | Name shown on the effect card. |\n| `// @category \u2026` | One of: Pixel, Dither, Print, Lines, Text, Color, Glitch, Edges, Distort (or a new one). |\n| `// @description \u2026` | One short sentence. |\n| `// @palette id` | Palette chosen when the effect is opened (ids below). |\n| `// @finish key=value \u2026` | Default finish: `glow` 0\u20131, `glowSize` 2\u201360, `glowThreshold` 0\u20131, `scanlines` 0\u20131, `vignette` 0\u20131, `grain` 0\u20131, `bg` = `auto` / `transparent` / `#rrggbb`. |\n| `// @animated` | The effect moves over time (uses `uTime`). `// @animated param=uSpeed` animates only while that slider is not 0 / that switch is on. |\n| `// @preset name="\u2026" \u2026` | An extra card with different slider values, palette or finish (`uName=value`, `palette=id`, finish keys). |\n\n### Sliders \u2013 `@param`\n\nEach uniform with a `// @param` comment becomes a control. Supported forms:\n\n```glsl\nuniform float uAmount;  // @param label="Amount" min=0 max=1 step=0.01 default=0.5     (slider)\nuniform int uMode;      // @param label="Mode" options="Lines,Dots,Waves" default=0      (dropdown, value = index)\nuniform bool uInvert;   // @param label="Invert" default=false                         (switch)\nuniform vec3 uTint;     // @param label="Tint" type=color default=#ff3366              (colour picker, rgb 0..1)\nuniform int uChars;     // @param label="Characters" type=charset default=classic      (character set for glyph())\nuniform int uKernel;    // @param label="Algorithm" type=kernel default=floyd          (error-diffusion algorithm)\n```\n\n`show="uMode>0"` (also `==`, `!=`, `<`, `>=`\u2026, or `show="original"` / `show="!original"` for the palette) shows a\ncontrol only when it matters.\n\nA bool named `uPaper` is special: when it is on, the lightest palette colour becomes the background and `ink()` /\n`inkAmount()` work with darkness (ink on paper) instead of light.\n\n### Error diffusion \u2013 `// @cpu diffusion`\n\nError diffusion (Floyd\u2013Steinberg, Atkinson\u2026) can\u2019t run in a shader, so the app does it on the CPU before your\nshader runs and hands you the result: `dithered(uv)` returns the dithered colour (alpha 0 on the background colour).\nThe CPU stage reads these sliders by name (declare the ones you need): `uCell` pixel size, `uKernel` algorithm\n(`type=kernel`), `uStrength` 0\u20131, `uThreshold` \u22120.5\u20260.5, `uSerpentine`, `uModulate` (0 none, 1 lines, 2 waves,\n3 rings, 4 dots, 5 flow, 6 noise), `uModAmount`, `uModScale` (design px), `uModAngle`, `uWarp`, `uSpeed`,\n`uNearest` (closest palette colour instead of a brightness ramp) and `uLevels` (for original colours).\nKernel ids: floyd, atkinson, jjn, stucki, burkes, sierra, sierra2, sierralite, falsefloyd, row, column.\n\n## Coordinates\n\n- `uv` \u2013 0..1 across the image, origin at the **bottom-left** (y goes up).\n- `uSize` \u2013 the design size in pixels (the long side is 1080). Measure every size in these pixels: `uv * uSize`.\n  Exports at 2\xD7 or 4\xD7 and videos at any resolution then look exactly like the preview.\n- `uOutSize` \u2013 the real output size in pixels (for anti-aliasing math only); `outScale()` = output px per design px.\n\n## Header \u2013 uniforms and helpers you can use\n\n```glsl\nuniform sampler2D uImage;  // the source image / video frame (already adjusted), mipmapped\nuniform vec2 uSize;        // design size in px\nuniform vec2 uOutSize;     // output size in px\nuniform float uTime;       // seconds since the effect started\nuniform vec3 uPal[16];     // the palette, darkest first (first = background)\nuniform int uPalN;         // number of palette colours (2..16)\nuniform bool uPalOriginal; // true when the user picked "Original colors"\nuniform bool uPaperMode;   // true when the effect\'s uPaper switch is on\nconst float PI, TAU;\n\nfloat luma(vec3 c);                    // perceived brightness 0..1\nvec4  img(vec2 uv);                    // sample the image\nvec4  imgCell(vec2 uv, float cellPx);  // average colour of a cellPx-sized area around uv (smooth, cheap)\nfloat outScale();                      // output px per design px\nvec2  rot(vec2 p, float degrees);      // rotate a point around the origin\nfloat hash(vec2 p);                    // random 0..1 from a position\nfloat ign(vec2 p);                     // interleaved-gradient noise 0..1 (good for dithering)\nfloat blueNoise(vec2 cell);            // blue-noise threshold 0..1 for a cell \u2013 the finest, pattern-free dither\nfloat bayer(vec2 cell, int n);         // ordered-dither threshold 0..1 for an n\xD7n matrix (2, 4, 8 or 16)\nfloat cover(float dist, float size);   // anti-aliased coverage: 1 where dist < size, 0 outside\nfloat inkAmount(float lum);            // lum, or 1 - lum in ink-on-paper mode\nvec3  palAt(int i);                    // palette colour i\nint   palIndex(float t);               // palette index for brightness t (stepped)\nvec3  pal(float t);                    // stepped palette colour for brightness t\nvec3  palSmooth(float t);              // smooth gradient through the palette\nvec3  ink(float amount, vec3 src);     // ink colour for amount 0..1 (palette without background, or src for original colours)\nint   nearestIndex(vec3 c);            // closest palette colour index\nvec3  nearestColor(vec3 c);            // closest palette colour (or c for original colours)\nvec4  paletteOut(int i);               // palette colour i as output (the background index becomes transparent)\nfloat glyph(int index, vec2 local, float cellPx); // coverage of character `index` at `local` (0..1 inside the cell)\nuniform int uGlyphCount;               // number of characters of the chosen character set\nuniform int uGlyphMode;                // 0 = ordered by density, 1 = the user\'s text in reading order, 2 = random (matrix)\nvec4  dithered(vec2 uv);               // result of the CPU error diffusion (only with // @cpu diffusion)\n```\n\n### Output\n\nReturn `vec4(rgb, alpha)`: `rgb` is the colour you draw, `alpha` is how much of the pixel it covers.\nAlpha 0 shows the background (palette background, a chosen colour, or transparency in PNG exports).\nEffects that recolour the whole picture return alpha 1.\n\n### Rules (WebGL2 / GLSL ES 3.00)\n\n- Float literals need a dot: `1.0`, not `1`. There is no automatic int \u2194 float conversion \u2013 use `float(i)` / `int(x)`.\n- Loops need a constant upper bound (`for (int i = 0; i < 32; i++)`), break early with `if (\u2026) break;`.\n- Use `img()` / `imgCell()` / `texture()`, never `texture2D` or `gl_FragColor`.\n- Helper functions must be defined before `effect()`. Keep it fast \u2013 it runs for every pixel of every video frame.\n- Sizes in design pixels, never in raw output pixels. Animate only with `uTime`.\n\n### Palette ids\n\nmono, newsprint, amber, phosphor, gold, blueprint, violet, acid, synth, blood, ice, thermal, gameboy, cga, pico8,\nc64, teletext, sepia, auto (the main colours of the user\u2019s image), original\n\n### Character set ids (for `type=charset`)\n\nclassic, dense, blocks, binary, braille, dots, hearts, matrix, text (the user\'s own text)\n', "/app/effects/ascii.glsl": '// @name ASCII\n// @category Text\n// @description Your image rebuilt from characters \u2013 pick a character set or type your own text.\n// @palette gold\n// @finish glow=0.4\n// @animated param=uSpeed\n// @preset name="Matrix Rain" uCharset=matrix uCell=12 uSpeed=1 palette=phosphor glow=0.55\n// @preset name="Amber Terminal" uCharset=dense uCell=8 palette=amber glow=0.4 scanlines=0.35\n// @preset name="Your Words" uCharset=text uCell=11 palette=violet glow=0.45\n\nuniform float uCell;     // @param label="Character size" min=4 max=48 step=1 default=10\nuniform int uCharset;    // @param label="Characters" type=charset default=classic\nuniform float uOffset;   // @param label="Character offset" min=0 max=8 step=1 default=0\nuniform float uCutoff;   // @param label="Cut-off" min=0 max=0.6 step=0.01 default=0.06\nuniform float uSpeed;    // @param label="Flicker speed" min=0 max=4 step=0.01 default=0\nuniform bool uPaper;     // @param label="Ink on paper" default=false\n\nvec4 effect(vec2 uv) {\n  vec2 cellSize = vec2(uCell * 0.6, uCell);\n  vec2 px = uv * uSize;\n  vec2 cell = floor(px / cellSize);\n  vec2 local = fract(px / cellSize);\n  vec3 c = imgCell((cell + 0.5) * cellSize / uSize, uCell).rgb;\n  float t = inkAmount(luma(c));\n  if (t < uCutoff) return vec4(ink(t, c), 0.0);\n  int count = max(uGlyphCount, 1);\n  int i;\n  if (uGlyphMode == 1) {\n    float cols = ceil(uSize.x / cellSize.x);\n    float row = floor(uSize.y / cellSize.y) - cell.y;\n    i = int(mod(row * cols + cell.x + row * uOffset, float(count)));\n  } else if (uGlyphMode == 2) {\n    i = int(hash(cell + floor(uTime * uSpeed * 6.0 + hash(cell.xx) * 4.0)) * float(count));\n  } else {\n    i = int(floor(t * float(count - 1) + 0.5 + uOffset));\n  }\n  return vec4(ink(t, c), glyph(i, local, uCell));\n}\n', "/app/effects/bit-crush.glsl": '// @name Bit Crush\n// @category Glitch\n// @description Digital decay \u2013 fewer bits per color, plus bit patterns that tear the image into bands.\n// @palette original\n// @animated param=uSpeed\n// @preset name="XOR Storm" uBits=4 uMode=1 uAmount=0.8 uScale=2 uSpeed=0.5\n\nuniform float uBits;     // @param label="Bits per channel" min=1 max=8 step=1 default=3\nuniform int uMode;       // @param label="Glitch" options="None,XOR pattern,Bit shift bands,Channel swap bands" default=1\nuniform float uAmount;   // @param label="Amount" min=0 max=1 step=0.01 default=0.5 show="uMode>0"\nuniform float uScale;    // @param label="Pattern scale" min=1 max=32 step=1 default=4 show="uMode>0"\nuniform float uSpeed;    // @param label="Speed" min=0 max=4 step=0.01 default=0 show="uMode>0"\n\nvec4 effect(vec2 uv) {\n  vec3 c = img(uv).rgb;\n  int bits = int(uBits);\n  int maxv = (1 << bits) - 1;\n  float levels = float(maxv);\n  ivec3 q = ivec3(floor(c * levels + 0.5));\n  float t = floor(uTime * uSpeed * 8.0);\n  vec2 cell = floor(uv * uSize / uScale);\n  float band = floor(uv.y * uSize.y / (uScale * 6.0));\n  if (uMode == 1) {\n    ivec2 p = ivec2(cell + t);\n    if (hash(cell + t * 0.37) < uAmount) q = q ^ ivec3((p.x ^ p.y) & maxv);\n  } else if (uMode == 2) {\n    if (hash(vec2(band, t)) < uAmount) {\n      int s = int(hash(vec2(band + 9.0, t)) * float(bits));\n      q = ((q << s) | (q >> (bits - s))) & maxv;\n    }\n  } else if (uMode == 3) {\n    if (hash(vec2(band, t + 3.0)) < uAmount) q = q.gbr;\n  }\n  vec3 col = vec3(q) / levels;\n  return vec4(uPalOriginal ? col : palSmooth(luma(col)), 1.0);\n}\n', "/app/effects/chromatic-aberration.glsl": '// @name Chromatic Aberration\n// @category Glitch\n// @description Color fringes like a cheap lens \u2013 red and blue drift apart toward the edges.\n// @palette original\n// @animated param=uPulse\n// @preset name="Prism Split" uMode=1 uAmount=14 uBlur=0\n\nuniform float uAmount;   // @param label="Amount" min=0 max=40 step=0.1 default=8\nuniform int uMode;       // @param label="Direction" options="Radial (lens),Horizontal,Vertical" default=0\nuniform float uFalloff;  // @param label="Edge falloff" min=0 max=3 step=0.01 default=1.2 show="uMode==0"\nuniform float uBlur;     // @param label="Smear" min=0 max=1 step=0.01 default=0.4\nuniform float uPulse;    // @param label="Pulse speed" min=0 max=4 step=0.01 default=0\n\nvec4 effect(vec2 uv) {\n  vec2 c = uv - 0.5;\n  vec2 dir = uMode == 0 ? c * pow(max(length(c) * 2.0, 1e-4), uFalloff) : (uMode == 1 ? vec2(0.5, 0.0) : vec2(0.0, 0.5));\n  float amount = uAmount * (1.0 + 0.6 * sin(uTime * uPulse * 3.0) * step(0.001, uPulse));\n  vec2 off = dir * amount * 2.0 / uSize;\n  float r = 0.0;\n  float b = 0.0;\n  for (int i = 0; i < 8; i++) {\n    float k = 1.0 - uBlur * float(i) / 7.0;\n    r += img(uv + off * k).r;\n    b += img(uv - off * k).b;\n  }\n  vec3 col = vec3(r / 8.0, img(uv).g, b / 8.0);\n  return vec4(uPalOriginal ? col : palSmooth(luma(col)), 1.0);\n}\n', "/app/effects/cmyk-halftone.glsl": '// @name CMYK Halftone\n// @category Print\n// @description Four rotated ink screens \u2013 cyan, magenta, yellow and black \u2013 like real offset print.\n// @palette original\n// @preset name="Comic Print" uCell=10 uInk=1.15 uBlack=0.9 uPaperTone=#fff4dc\n// @preset name="Fine Print" uCell=4 uInk=1 uBlack=0.7\n\nuniform float uCell;       // @param label="Screen size" min=3 max=40 step=0.5 default=8\nuniform float uInk;        // @param label="Ink" min=0.3 max=2 step=0.01 default=1\nuniform float uBlack;      // @param label="Black generation" min=0 max=1 step=0.01 default=0.8\nuniform float uRotation;   // @param label="Screen rotation" min=0 max=90 step=1 default=0\nuniform vec3 uPaperTone;   // @param label="Paper" type=color default=#ffffff\n\nvec4 toCmyk(vec3 c) {\n  float k = (1.0 - max(c.r, max(c.g, c.b))) * uBlack;\n  vec3 cmy = (1.0 - c - k) / max(1.0 - k, 0.001);\n  return vec4(clamp(cmy, 0.0, 1.0), k);\n}\n\n// coverage of one ink: dots on a screen rotated by `angle`, sized by that ink\'s amount at the dot centre\nfloat screen(vec2 px, float angle, int ink) {\n  vec2 r = rot(px, -angle);\n  vec2 cell = floor(r / uCell);\n  vec2 center = (cell + 0.5) * uCell;\n  vec4 s = toCmyk(imgCell(rot(center, angle) / uSize, uCell).rgb);\n  float amount = ink == 0 ? s.x : (ink == 1 ? s.y : (ink == 2 ? s.z : s.w));\n  amount = clamp(amount * uInk, 0.0, 1.0);\n  return cover(length((r - center) / uCell), sqrt(amount / PI));\n}\n\nvec4 effect(vec2 uv) {\n  vec2 px = uv * uSize;\n  float c = screen(px, 15.0 + uRotation, 0);\n  float m = screen(px, 75.0 + uRotation, 1);\n  float y = screen(px, uRotation, 2);\n  float k = screen(px, 45.0 + uRotation, 3);\n  vec3 col = uPaperTone;\n  col *= mix(vec3(1.0), vec3(0.0, 0.68, 0.94), c);\n  col *= mix(vec3(1.0), vec3(0.93, 0.0, 0.55), m);\n  col *= mix(vec3(1.0), vec3(1.0, 0.93, 0.0), y);\n  col *= mix(vec3(1.0), vec3(0.1), k);\n  return vec4(uPalOriginal ? col : palSmooth(luma(col)), 1.0);\n}\n', "/app/effects/contour.glsl": '// @name Contour Map\n// @category Edges\n// @description Topographic lines that follow the brightness of the image.\n// @palette ice\n// @finish glow=0.2\n// @preset name="Topo Fill" uLevels=10 uFill=0.55 palette=thermal glow=0\n\nuniform float uLevels;  // @param label="Levels" min=3 max=40 step=1 default=12\nuniform float uWidth;   // @param label="Line width" min=0.3 max=6 step=0.1 default=1.3\nuniform float uSmooth;  // @param label="Smoothing" min=1 max=32 step=0.5 default=6\nuniform float uFill;    // @param label="Fill" min=0 max=1 step=0.01 default=0\n\nvec4 effect(vec2 uv) {\n  vec3 src = img(uv).rgb;\n  float t = luma(textureLod(uImage, uv, log2(max(uSmooth * outScale(), 1.0))).rgb);\n  float f = t * uLevels;\n  float d = abs(fract(f + 0.5) - 0.5);\n  float w = max(fwidth(f), 1e-5);\n  float line = clamp(uWidth * outScale() * 0.5 - d / w + 0.5, 0.0, 1.0);\n  vec3 fillCol = uPalOriginal ? src * 0.6 : pal(floor(f) / uLevels);\n  float a = max(line, uFill);\n  return vec4(mix(fillCol, ink(t, src), line / max(a, 0.001)), a);\n}\n', "/app/effects/crosshatch.glsl": '// @name Crosshatch\n// @category Print\n// @description Pen-and-ink hatching that layers up in the shadows.\n// @palette sepia\n// @preset name="Blueprint Sketch" uCell=6 uWeight=0.18 uPaper=false palette=blueprint\n\nuniform float uCell;    // @param label="Spacing" min=3 max=30 step=0.5 default=7\nuniform float uWeight;  // @param label="Line weight" min=0.05 max=0.6 step=0.01 default=0.22\nuniform bool uPaper;    // @param label="Ink on paper" default=true\n\nfloat hatch(vec2 px, float angle, float spacing) {\n  vec2 r = rot(px, -angle);\n  return cover(abs(fract(r.y / spacing) - 0.5), uWeight * 0.5);\n}\n\nvec4 effect(vec2 uv) {\n  vec2 px = uv * uSize;\n  vec3 c = imgCell(uv, uCell * 0.5).rgb;\n  float t = inkAmount(luma(c));\n  float a = hatch(px, 45.0, uCell) * smoothstep(0.08, 0.16, t);\n  a = max(a, hatch(px, -45.0, uCell) * smoothstep(0.30, 0.38, t));\n  a = max(a, hatch(px, 0.0, uCell) * smoothstep(0.52, 0.60, t));\n  a = max(a, hatch(px, 90.0, uCell * 0.5) * smoothstep(0.74, 0.82, t));\n  return vec4(ink(t, c), a);\n}\n', "/app/effects/distort.glsl": '// @name Distort\n// @category Distort\n// @description Swirl, ripple, bulge, pinch or wave the picture \u2013 it moves while Speed is above 0.\n// @palette original\n// @animated param=uSpeed\n// @preset name="Ripple" uMode=1 uAmount=1.2 uFreq=14 uSpeed=0.8\n// @preset name="Fisheye" uMode=2 uAmount=1.3 uRadius=0.9\n\nuniform int uMode;       // @param label="Mode" options="Swirl,Ripple,Bulge,Pinch,Waves" default=0\nuniform float uAmount;   // @param label="Amount" min=-2 max=2 step=0.01 default=0.8\nuniform float uRadius;   // @param label="Radius" min=0.05 max=1.5 step=0.01 default=0.6\nuniform float uFreq;     // @param label="Frequency" min=1 max=60 step=0.5 default=12 show="uMode==1"\nuniform float uCenterX;  // @param label="Center X" min=0 max=1 step=0.01 default=0.5\nuniform float uCenterY;  // @param label="Center Y" min=0 max=1 step=0.01 default=0.5\nuniform float uSpeed;    // @param label="Speed" min=0 max=4 step=0.01 default=0\n\nvec4 effect(vec2 uv) {\n  float aspect = uSize.x / uSize.y;\n  vec2 center = vec2(uCenterX, uCenterY);\n  vec2 d = (uv - center) * vec2(aspect, 1.0);\n  float r = length(d);\n  float t = uTime * uSpeed;\n  float k = clamp(1.0 - r / uRadius, 0.0, 1.0);\n  vec2 q = d;\n  if (uMode == 0) q = rot(d, degrees(uAmount * 3.0 * k * k + t * k));\n  else if (uMode == 1) q = d + normalize(d + 1e-6) * sin(r * uFreq * TAU - t * 4.0) * 0.02 * uAmount * k;\n  else if (uMode == 2) q = d * (1.0 - uAmount * 0.5 * k * k);\n  else if (uMode == 3) q = d * (1.0 + uAmount * 0.5 * k * k);\n  else q = d + vec2(sin(d.y * 36.0 + t * 3.0), sin(d.x * 36.0 + t * 2.0)) * 0.015 * uAmount;\n  vec2 s = center + q / vec2(aspect, 1.0);\n  s = 1.0 - abs(1.0 - mod(s, 2.0));\n  vec3 col = img(s).rgb;\n  return vec4(uPalOriginal ? col : palSmooth(luma(col)), 1.0);\n}\n', "/app/effects/dither.glsl": '// @name Ordered Dither\n// @category Dither\n// @description Threshold-matrix dithering \u2013 crisp 1-bit, pattern and retro looks that stay stable on video.\n// @palette mono\n// @animated param=uShimmer\n// @preset name="Mac Classic" uCell=2 uPattern=2 palette=newsprint\n// @preset name="Handheld Dither" uCell=3 uPattern=1 palette=gameboy\n// @preset name="Clustered Print" uCell=2 uPattern=4 palette=sepia\n// @preset name="Thermal Dither" uCell=2 uPattern=3 palette=thermal glow=0.35\n// @preset name="Blue Noise" uCell=1 uPattern=8 palette=mono\n// @preset name="Ring Pattern" uCell=2 uPattern=10 palette=synth glow=0.3\n// @preset name="Hard Threshold" uCell=1 uSpread=0 palette=mono\n\nuniform float uCell;     // @param label="Pixel size" min=1 max=16 step=1 default=2\nuniform int uPattern;    // @param label="Pattern" options="Bayer 2\xD72,Bayer 4\xD74,Bayer 8\xD78,Bayer 16\xD716,Clustered dots,Lines,Diagonal lines,Noise,Blue noise,Crosses,Rings,Waves,Checker,Diamonds" default=2\nuniform float uSpread;   // @param label="Spread" min=0 max=1.5 step=0.01 default=1\nuniform float uShimmer;  // @param label="Shimmer (animate)" min=0 max=4 step=0.01 default=0\nuniform float uLevels;   // @param label="Color levels" min=2 max=8 step=1 default=3 show="original"\n\nfloat threshold(vec2 cell) {\n  if (uPattern <= 3) return bayer(cell, uPattern == 0 ? 2 : (uPattern == 1 ? 4 : (uPattern == 2 ? 8 : 16)));\n  if (uPattern == 4) return 0.5 + 0.25 * (cos(TAU * cell.x / 6.0) + cos(TAU * cell.y / 6.0));\n  if (uPattern == 5) return fract((cell.y + 0.5) / 4.0);\n  if (uPattern == 6) return fract((cell.x + cell.y + 0.5) / 6.0);\n  if (uPattern == 7) return ign(cell);\n  if (uPattern == 8) return blueNoise(cell);\n  if (uPattern == 9) {\n    vec2 f = abs(fract(cell / 6.0) - 0.5);\n    return min(f.x, f.y) * 2.0;\n  }\n  if (uPattern == 10) return fract(length(cell - uSize / uCell * 0.5) / 5.0);\n  if (uPattern == 11) return fract((cell.y + 2.0 * sin(cell.x * 0.35)) / 5.0);\n  if (uPattern == 12) return mod(cell.x + cell.y, 2.0) * 0.5 + 0.25;\n  vec2 f = abs(fract(cell / 6.0) - 0.5);\n  return f.x + f.y;\n}\n\nvec4 effect(vec2 uv) {\n  vec2 cell = floor(uv * uSize / uCell);\n  vec3 c = imgCell((cell + 0.5) * uCell / uSize, uCell).rgb;\n  vec2 shift = floor(uTime * uShimmer * 12.0) * vec2(3.0, 7.0);\n  float th = (threshold(cell + shift) - 0.5) * uSpread;\n  if (uPalOriginal) {\n    float l = uLevels - 1.0;\n    return vec4(clamp(floor(c * l + 0.5 + th), 0.0, l) / l, 1.0);\n  }\n  float top = float(uPalN - 1);\n  int i = int(clamp(floor(luma(c) * top + 0.5 + th), 0.0, top));\n  return paletteOut(i);\n}\n', "/app/effects/error-diffusion.glsl": '// @name Error Diffusion\n// @category Dither\n// @description Classic error-diffusion dithering \u2013 Floyd\u2013Steinberg, Atkinson and friends \u2013 at any pixel size.\n// @cpu diffusion\n// @palette mono\n// @animated param=uSpeed\n// @preset name="Atkinson Paper" uKernel=atkinson uCell=2 palette=newsprint\n// @preset name="Modulated Lines" uModulate=1 uModAmount=0.9 uModScale=7 uModAngle=0 palette=ice glow=0.3\n// @preset name="Flow Lines" uModulate=5 uModAmount=1 uModScale=6 uWarp=2 uCell=2 palette=violet glow=0.5\n// @preset name="Acid Waves" uModulate=2 uModAmount=0.85 uModScale=8 uCell=2 palette=acid glow=0.25\n// @preset name="Ring Ripples" uModulate=3 uModAmount=0.8 uModScale=10 uCell=2 palette=synth glow=0.35\n// @preset name="Retro Color" uNearest=true uCell=3 palette=pico8\n// @preset name="Streaks" uKernel=row uCell=2 uStrength=0.9 palette=blood glow=0.3\n// @preset name="Riemersma Organic" uKernel=riemersma uCell=2 palette=sepia\n// @preset name="Glow Dither" uKernel=stevensonarce uCell=2 palette=ice glow=0.85 glowSize=8 glowThreshold=0.45\n\nuniform float uCell;       // @param label="Pixel size" min=1 max=24 step=1 default=2\nuniform int uKernel;       // @param label="Algorithm" type=kernel default=floyd\nuniform float uStrength;   // @param label="Diffusion" min=0 max=1 step=0.01 default=1\nuniform float uThreshold;  // @param label="Threshold" min=-0.5 max=0.5 step=0.01 default=0\nuniform bool uSerpentine;  // @param label="Serpentine scan" default=true\nuniform int uModulate;     // @param label="Modulation" options="None,Lines,Waves,Rings,Dots,Flow,Noise" default=0\nuniform float uModAmount;  // @param label="Modulation amount" min=0 max=1 step=0.01 default=0.8 show="uModulate>0"\nuniform float uModScale;   // @param label="Modulation scale" min=2 max=80 step=0.5 default=8 show="uModulate>0"\nuniform float uModAngle;   // @param label="Modulation angle" min=0 max=180 step=1 default=0 show="uModulate>0"\nuniform float uWarp;       // @param label="Flow warp" min=0 max=6 step=0.01 default=1.5 show="uModulate==5"\nuniform float uSpeed;      // @param label="Speed" min=0 max=4 step=0.01 default=0 show="uModulate>0"\nuniform bool uNearest;     // @param label="Closest palette color" default=false show="!original"\nuniform float uLevels;     // @param label="Color levels" min=2 max=8 step=1 default=3 show="original"\n\n// The dithering itself runs on the CPU (see @cpu); here it is only drawn as crisp big pixels.\nvec4 effect(vec2 uv) {\n  return dithered(uv);\n}\n', "/app/effects/glitch.glsl": '// @name Glitch\n// @category Glitch\n// @description Torn slices, RGB split and digital noise \u2013 it moves while Speed is above 0.\n// @palette original\n// @animated param=uSpeed\n\nuniform float uShift;   // @param label="RGB split" min=0 max=40 step=0.5 default=6\nuniform float uSlices;  // @param label="Slices" min=0 max=60 step=1 default=16\nuniform float uOffset;  // @param label="Slice offset" min=0 max=200 step=1 default=40\nuniform float uNoise;   // @param label="Noise" min=0 max=1 step=0.01 default=0.15\nuniform float uSpeed;   // @param label="Speed" min=0 max=4 step=0.01 default=1\nuniform float uSeed;    // @param label="Seed" min=1 max=99 step=1 default=7\n\nvec4 effect(vec2 uv) {\n  float tm = floor(uTime * uSpeed * 10.0);\n  vec2 px = uv * uSize;\n  float band = floor((1.0 - uv.y) * max(uSlices, 1.0) * 3.0);\n  float shift = 0.0;\n  if (uSlices > 0.0 && hash(vec2(band, uSeed + tm)) > 1.0 - uSlices / 90.0) {\n    shift = (hash(vec2(band + 17.0, uSeed - tm)) - 0.5) * 2.0 * uOffset;\n  }\n  vec2 p = px + vec2(shift, 0.0);\n  vec2 s = vec2(uShift, 0.0);\n  vec3 c = vec3(img((p + s) / uSize).r, img(p / uSize).g, img((p - s) / uSize).b);\n  c += (hash(floor(px) + tm * 13.1) - 0.5) * uNoise;\n  float line = step(0.996, hash(vec2(floor(px.y), tm + uSeed)));\n  c = mix(c, vec3(1.0), line * uNoise);\n  vec3 col = uPalOriginal ? c : palSmooth(clamp(luma(c), 0.0, 1.0));\n  return vec4(clamp(col, 0.0, 1.0), 1.0);\n}\n', "/app/effects/gradient-map.glsl": '// @name Gradient Map\n// @category Color\n// @description Maps the brightness onto a palette \u2013 duotones, thermal camera, neon.\n// @palette thermal\n// @preset name="Duotone" palette=synth\n// @preset name="Posterize" uSteps=5 palette=ice\n\nuniform float uSteps;  // @param label="Steps (0 = smooth)" min=0 max=16 step=1 default=0\nuniform float uMix;    // @param label="Amount" min=0 max=1 step=0.01 default=1\n\nvec4 effect(vec2 uv) {\n  vec3 src = img(uv).rgb;\n  float t = luma(src);\n  if (uSteps >= 2.0) t = floor(t * uSteps) / (uSteps - 1.0);\n  vec3 col = uPalOriginal ? src : palSmooth(clamp(t, 0.0, 1.0));\n  return vec4(mix(src, col, uMix), 1.0);\n}\n', "/app/effects/grain-dither.glsl": '// @name Grain Dither\n// @category Dither\n// @description Noise-based dithering with a film-grain feel \u2013 switch on the animation for video.\n// @palette mono\n// @animated param=uAnimate\n// @preset name="Night Vision" uCell=2 uAnimate=true palette=phosphor glow=0.45 scanlines=0.35 vignette=0.6\n\nuniform float uCell;     // @param label="Pixel size" min=1 max=12 step=1 default=1\nuniform float uSpread;   // @param label="Spread" min=0 max=1.5 step=0.01 default=1\nuniform bool uAnimate;   // @param label="Animate grain" default=false\nuniform float uLevels;   // @param label="Color levels" min=2 max=8 step=1 default=3 show="original"\n\nvec4 effect(vec2 uv) {\n  vec2 cell = floor(uv * uSize / uCell);\n  vec3 c = imgCell((cell + 0.5) * uCell / uSize, uCell).rgb;\n  float frame = uAnimate ? floor(uTime * 24.0) : 0.0;\n  float th = (ign(cell + frame * vec2(5.588238, 3.17)) - 0.5) * uSpread;\n  if (uPalOriginal) {\n    float l = uLevels - 1.0;\n    return vec4(clamp(floor(c * l + 0.5 + th), 0.0, l) / l, 1.0);\n  }\n  float top = float(uPalN - 1);\n  int i = int(clamp(floor(luma(c) * top + 0.5 + th), 0.0, top));\n  return paletteOut(i);\n}\n', "/app/effects/halftone.glsl": '// @name Halftone\n// @category Print\n// @description A rotated dot screen like a printed magazine \u2013 dots grow with the ink (or the light).\n// @palette newsprint\n// @preset name="Pop Dots" uCell=12 uPaper=false palette=synth glow=0.3\n// @preset name="Comic Lines" uCell=8 uShape=3 uAngle=30 palette=blood\n\nuniform float uCell;    // @param label="Dot spacing" min=3 max=60 step=0.5 default=9\nuniform float uAngle;   // @param label="Angle" min=0 max=90 step=1 default=45\nuniform int uShape;     // @param label="Shape" options="Circle,Square,Diamond,Line" default=0\nuniform bool uPaper;    // @param label="Ink on paper" default=true\n\nvec4 effect(vec2 uv) {\n  vec2 r = rot(uv * uSize, -uAngle);\n  vec2 cell = floor(r / uCell);\n  vec2 center = (cell + 0.5) * uCell;\n  vec3 c = imgCell(rot(center, uAngle) / uSize, uCell).rgb;\n  float t = inkAmount(luma(c));\n  vec2 d = (r - center) / uCell;\n  float dist;\n  float size;\n  if (uShape == 0) { dist = length(d); size = sqrt(t / PI); }\n  else if (uShape == 1) { dist = max(abs(d.x), abs(d.y)); size = 0.5 * sqrt(t); }\n  else if (uShape == 2) { dist = abs(d.x) + abs(d.y); size = sqrt(t * 0.5); }\n  else { dist = abs(d.y); size = 0.5 * t; }\n  return vec4(ink(t, c), cover(dist, size));\n}\n', "/app/effects/jpeg-glitch.glsl": '// @name JPEG Glitch\n// @category Glitch\n// @description Broken compression \u2013 blocky artefacts, shifted blocks, swapped colors and ringing.\n// @palette original\n// @animated param=uSpeed\n// @preset name="Datamosh" uBlock=16 uQuality=0.1 uCorrupt=0.75 uChroma=0.9 uSpeed=0.6\n\nuniform float uBlock;    // @param label="Block size" min=4 max=64 step=1 default=12\nuniform float uQuality;  // @param label="Quality" min=0 max=1 step=0.01 default=0.25\nuniform float uCorrupt;  // @param label="Corruption" min=0 max=1 step=0.01 default=0.35\nuniform float uChroma;   // @param label="Color bleed" min=0 max=1 step=0.01 default=0.6\nuniform float uSpeed;    // @param label="Speed" min=0 max=4 step=0.01 default=0\nuniform float uSeed;     // @param label="Seed" min=1 max=99 step=1 default=11\n\nvec3 toYcc(vec3 c) {\n  return vec3(dot(c, vec3(0.299, 0.587, 0.114)), dot(c, vec3(-0.1687, -0.3313, 0.5)) + 0.5, dot(c, vec3(0.5, -0.4187, -0.0813)) + 0.5);\n}\n\nvec3 toRgb(vec3 y) {\n  float cb = y.y - 0.5;\n  float cr = y.z - 0.5;\n  return vec3(y.x + 1.402 * cr, y.x - 0.344136 * cb - 0.714136 * cr, y.x + 1.772 * cb);\n}\n\nvec4 effect(vec2 uv) {\n  float tm = floor(uTime * uSpeed * 6.0);\n  vec2 px = uv * uSize;\n  vec2 block = floor(px / uBlock);\n  float h = hash(block + vec2(uSeed, tm));\n  // corrupted blocks show data from elsewhere in the row (or a row nearby)\n  vec2 src = block;\n  if (h < uCorrupt * 0.5) src.x += floor((hash(block.yx + uSeed + tm) - 0.5) * 12.0);\n  if (h > 1.0 - uCorrupt * 0.15) src.y += floor((hash(block + 3.1 + tm) - 0.5) * 4.0);\n  vec2 local = px - block * uBlock;\n  vec3 ycc = toYcc(img((src * uBlock + local) / uSize).rgb);\n  vec3 avg = toYcc(imgCell((src + 0.5) * uBlock / uSize, uBlock).rgb);\n  // low quality = flat blocks with few brightness steps\n  ycc.x = mix(avg.x, ycc.x, mix(0.15, 1.0, uQuality));\n  float steps = mix(4.0, 32.0, uQuality);\n  ycc.x = floor(ycc.x * steps + 0.5) / steps;\n  // colour is stored at half resolution and coarsely \u2013 it bleeds over the blocks\n  vec3 chroma = toYcc(imgCell((floor(src / 2.0) * 2.0 + 1.0) * uBlock / uSize, uBlock * 2.0).rgb);\n  ycc.yz = mix(ycc.yz, floor(chroma.yz * 6.0 + 0.5) / 6.0, uChroma);\n  if (h > 1.0 - uCorrupt * 0.25) ycc.yz = ycc.zy;\n  // ringing inside the damaged blocks\n  float ring = cos(PI * local.x / uBlock * (1.0 + floor(h * 4.0))) * cos(PI * local.y / uBlock * (1.0 + floor(h * 3.0)));\n  ycc.x += ring * 0.08 * uCorrupt * step(h, uCorrupt);\n  vec3 col = clamp(toRgb(ycc), 0.0, 1.0);\n  return vec4(uPalOriginal ? col : palSmooth(luma(col)), 1.0);\n}\n', "/app/effects/kaleidoscope.glsl": '// @name Kaleidoscope\n// @category Distort\n// @description Mirrored slices around the center \u2013 set a spin speed to make it turn.\n// @palette original\n// @animated param=uSpin\n\nuniform float uSegments;  // @param label="Segments" min=2 max=24 step=1 default=8\nuniform float uRotate;    // @param label="Rotation" min=0 max=360 step=1 default=0\nuniform float uZoom;      // @param label="Zoom" min=0.3 max=3 step=0.01 default=1\nuniform float uSpin;      // @param label="Spin speed" min=-2 max=2 step=0.01 default=0\n\nvec4 effect(vec2 uv) {\n  float m = min(uSize.x, uSize.y);\n  vec2 p = (uv - 0.5) * uSize / m;\n  float a = atan(p.y, p.x) + radians(uRotate) + uTime * uSpin;\n  float r = length(p) / uZoom;\n  float seg = TAU / uSegments;\n  a = mod(a, seg);\n  a = abs(a - seg * 0.5);\n  vec2 s = 0.5 + vec2(cos(a), sin(a)) * r * m / uSize;\n  s = 1.0 - abs(1.0 - mod(s, 2.0));\n  vec3 c = img(s).rgb;\n  return vec4(uPalOriginal ? c : palSmooth(luma(c)), 1.0);\n}\n', "/app/effects/led-wall.glsl": '// @name LED Wall\n// @category Pixel\n// @description A giant LED screen \u2013 round lights in the real colors of the image.\n// @palette original\n// @finish glow=0.45 glowSize=10\n// @preset name="Scoreboard" uCell=8 uRound=false uGap=0.25 palette=amber glow=0.6\n\nuniform float uCell;   // @param label="LED size" min=3 max=48 step=1 default=10\nuniform float uGap;    // @param label="Gap" min=0 max=0.7 step=0.01 default=0.2\nuniform bool uRound;   // @param label="Round LEDs" default=true\nuniform float uBoost;  // @param label="Brightness" min=0.5 max=2.5 step=0.01 default=1.25\n\nvec4 effect(vec2 uv) {\n  vec2 px = uv * uSize;\n  vec2 cell = floor(px / uCell);\n  vec2 d = (px - (cell + 0.5) * uCell) / uCell;\n  vec3 c = imgCell((cell + 0.5) * uCell / uSize, uCell).rgb;\n  float dist = uRound ? length(d) : max(abs(d.x), abs(d.y));\n  float a = cover(dist, 0.5 - uGap * 0.5);\n  vec3 col = uPalOriginal ? min(c * uBoost, 1.0) : pal(min(luma(c) * uBoost, 1.0));\n  return vec4(col, a);\n}\n', "/app/effects/line-screen.glsl": '// @name Line Screen\n// @category Lines\n// @description Parallel lines whose thickness follows the light \u2013 scan-line and engraving looks.\n// @palette acid\n// @finish glow=0.25\n// @preset name="Engraving" uCell=4 uAngle=30 uPaper=true palette=sepia glow=0\n\nuniform float uCell;   // @param label="Line spacing" min=2 max=40 step=0.5 default=6\nuniform float uAngle;  // @param label="Angle" min=0 max=180 step=1 default=0\nuniform bool uPaper;   // @param label="Ink on paper" default=false\n\nvec4 effect(vec2 uv) {\n  vec2 r = rot(uv * uSize, -uAngle);\n  float row = floor(r.y / uCell);\n  vec2 center = rot(vec2(r.x, (row + 0.5) * uCell), uAngle);\n  vec3 c = imgCell(center / uSize, uCell * 0.75).rgb;\n  float t = inkAmount(luma(c));\n  float d = abs(fract(r.y / uCell) - 0.5);\n  return vec4(ink(t, c), cover(d, 0.5 * t));\n}\n', "/app/effects/neon-edges.glsl": '// @name Neon Edges\n// @category Edges\n// @description Outlines traced in glowing neon \u2013 the colors follow the brightness of the image.\n// @palette synth\n// @finish glow=0.75 glowSize=18\n// @preset name="Chalk" uStrength=2.5 uWidth=1.2 uBase=0 palette=mono glow=0.15\n\nuniform float uStrength;  // @param label="Edge strength" min=0.5 max=10 step=0.1 default=3.5\nuniform float uWidth;     // @param label="Line width" min=0.5 max=8 step=0.1 default=1.5\nuniform float uBase;      // @param label="Original image" min=0 max=1 step=0.01 default=0.1\n\nfloat lumAt(vec2 uv, float lod) {\n  return luma(textureLod(uImage, uv, lod).rgb);\n}\n\nvec4 effect(vec2 uv) {\n  vec2 o = uWidth / uSize;\n  float lod = log2(max(uWidth * outScale(), 1.0));\n  float tl = lumAt(uv + vec2(-o.x, o.y), lod);\n  float tc = lumAt(uv + vec2(0.0, o.y), lod);\n  float tr = lumAt(uv + vec2(o.x, o.y), lod);\n  float ml = lumAt(uv + vec2(-o.x, 0.0), lod);\n  float mr = lumAt(uv + vec2(o.x, 0.0), lod);\n  float bl = lumAt(uv + vec2(-o.x, -o.y), lod);\n  float bc = lumAt(uv + vec2(0.0, -o.y), lod);\n  float br = lumAt(uv + vec2(o.x, -o.y), lod);\n  float gx = (tr + 2.0 * mr + br) - (tl + 2.0 * ml + bl);\n  float gy = (tl + 2.0 * tc + tr) - (bl + 2.0 * bc + br);\n  float e = clamp(length(vec2(gx, gy)) * uStrength * 0.5, 0.0, 1.0);\n  vec3 src = img(uv).rgb;\n  vec3 col = uPalOriginal ? src / max(max(src.r, max(src.g, src.b)), 0.05) : ink(luma(src), src);\n  float a = clamp(e + uBase, 0.0, 1.0);\n  return vec4(mix(src, col, e / max(a, 0.001)), a);\n}\n', "/app/effects/pixel-art.glsl": '// @name Pixel Art\n// @category Pixel\n// @description Chunky pixels snapped to a palette \u2013 sprite and retro-console looks.\n// @palette pico8\n// @preset name="Game Boy" uCell=6 uNearest=false palette=gameboy\n// @preset name="CGA Pop" uCell=5 palette=cga\n\nuniform float uCell;    // @param label="Pixel size" min=1 max=64 step=1 default=8\nuniform bool uNearest;  // @param label="Closest palette color" default=true\nuniform float uLevels;  // @param label="Color levels" min=2 max=16 step=1 default=6 show="original"\n\nvec4 effect(vec2 uv) {\n  vec2 cell = floor(uv * uSize / uCell);\n  vec3 c = imgCell((cell + 0.5) * uCell / uSize, uCell).rgb;\n  if (uPalOriginal) {\n    float l = uLevels - 1.0;\n    return vec4(floor(c * l + 0.5) / l, 1.0);\n  }\n  int i = uNearest ? nearestIndex(c) : palIndex(luma(c));\n  return paletteOut(i);\n}\n', "/app/effects/pixel-smear.glsl": '// @name Pixel Smear\n// @category Glitch\n// @description A pixel-sorting look \u2013 bright areas drip and streak in one direction.\n// @palette original\n// @preset name="Neon Drip" uLength=180 uThreshold=0.45 palette=synth glow=0.4\n\nuniform float uLength;     // @param label="Length" min=0 max=400 step=1 default=120\nuniform float uThreshold;  // @param label="Threshold" min=0 max=1 step=0.01 default=0.5\nuniform float uAngle;      // @param label="Direction" min=0 max=360 step=1 default=270\nuniform float uFade;       // @param label="Fade" min=0 max=1 step=0.01 default=0.35\n\nvec4 effect(vec2 uv) {\n  vec2 dir = rot(vec2(1.0, 0.0), uAngle) / uSize;\n  vec3 best = img(uv).rgb;\n  float bestL = luma(best);\n  for (int i = 1; i <= 48; i++) {\n    float k = float(i) / 48.0;\n    vec3 s = img(uv - dir * k * uLength).rgb;\n    float l = luma(s) * (1.0 - k * uFade);\n    if (l > uThreshold && l > bestL) {\n      best = s * (1.0 - k * uFade);\n      bestL = l;\n    }\n  }\n  vec3 col = uPalOriginal ? best : palSmooth(clamp(luma(best), 0.0, 1.0));\n  return vec4(col, 1.0);\n}\n', "/app/effects/relief.glsl": '// @name Relief\n// @category Edges\n// @description Embossed metal or paper \u2013 the image pressed into a surface lit from one side.\n// @palette original\n// @preset name="Gold Foil" uDepth=3 palette=gold glow=0.25\n\nuniform float uDepth;   // @param label="Depth" min=0 max=8 step=0.05 default=2.5\nuniform float uLight;   // @param label="Light angle" min=0 max=360 step=1 default=135\nuniform float uSoft;    // @param label="Softness" min=0.5 max=8 step=0.1 default=1.5\nuniform float uColor;   // @param label="Keep color" min=0 max=1 step=0.01 default=0 show="original"\n\nfloat lumAt(vec2 uv, float lod) {\n  return luma(textureLod(uImage, uv, lod).rgb);\n}\n\nvec4 effect(vec2 uv) {\n  vec2 o = uSoft / uSize;\n  float lod = log2(max(uSoft * outScale(), 1.0));\n  float dx = lumAt(uv - vec2(o.x, 0.0), lod) - lumAt(uv + vec2(o.x, 0.0), lod);\n  float dy = lumAt(uv - vec2(0.0, o.y), lod) - lumAt(uv + vec2(0.0, o.y), lod);\n  vec3 n = normalize(vec3(dx * uDepth, dy * uDepth, 1.0));\n  vec3 l = normalize(vec3(rot(vec2(1.0, 0.0), uLight), 0.8));\n  float shade = clamp(dot(n, l), 0.0, 1.0);\n  if (!uPalOriginal) return vec4(palSmooth(shade), 1.0);\n  vec3 base = mix(vec3(0.62), img(uv).rgb, uColor);\n  return vec4(clamp(base * (0.35 + shade), 0.0, 1.0), 1.0);\n}\n', "/app/effects/signal-jitter.glsl": '// @name Signal Jitter\n// @category Glitch\n// @description Lines of the picture slip sideways like a bad video signal, with a rolling sync bar.\n// @palette original\n// @animated param=uSpeed\n\nuniform float uShift;    // @param label="Shift" min=0 max=200 step=1 default=40\nuniform float uLines;    // @param label="Line height" min=1 max=40 step=1 default=3\nuniform float uChance;   // @param label="Amount" min=0 max=1 step=0.01 default=0.3\nuniform float uWave;     // @param label="Wave" min=0 max=60 step=0.5 default=6\nuniform float uBar;      // @param label="Sync bar" min=0 max=1 step=0.01 default=0.4\nuniform float uSpeed;    // @param label="Speed" min=0 max=4 step=0.01 default=1\n\nvec4 effect(vec2 uv) {\n  vec2 px = uv * uSize;\n  float t = uTime * uSpeed;\n  float line = floor(px.y / uLines);\n  float frame = floor(t * 12.0);\n  float shift = hash(vec2(line, frame)) < uChance ? (hash(vec2(line + 5.0, frame)) - 0.5) * 2.0 * uShift : 0.0;\n  shift += sin(px.y * 0.05 + t * 4.0) * uWave;\n  vec3 c = img((px + vec2(shift, 0.0)) / uSize).rgb;\n  float bar = fract(uv.y * 0.7 + t * 0.25);\n  c *= 1.0 - uBar * 0.6 * smoothstep(0.0, 0.06, bar) * smoothstep(0.14, 0.06, bar);\n  return vec4(uPalOriginal ? c : palSmooth(luma(c)), 1.0);\n}\n', "/app/effects/stained-glass.glsl": '// @name Stained Glass\n// @category Pixel\n// @description Irregular glass cells in the colors of the image, joined by dark lead lines.\n// @palette original\n// @preset name="Crystal" uCell=18 uLead=0.05 palette=ice glow=0.3\n\nuniform float uCell;      // @param label="Cell size" min=6 max=120 step=1 default=28\nuniform float uJitter;    // @param label="Irregularity" min=0 max=1 step=0.01 default=0.85\nuniform float uLead;      // @param label="Lead width" min=0 max=0.3 step=0.005 default=0.08\nuniform vec3 uLeadColor;  // @param label="Lead color" type=color default=#121212\nuniform float uShade;     // @param label="Shading" min=0 max=1 step=0.01 default=0.35\n\nvec2 site(vec2 cell) {\n  return cell + 0.5 + (vec2(hash(cell), hash(cell + 17.3)) - 0.5) * uJitter;\n}\n\nvec4 effect(vec2 uv) {\n  vec2 p = uv * uSize / uCell;\n  vec2 base = floor(p);\n  float d1 = 1e9;\n  float d2 = 1e9;\n  vec2 best = vec2(0.0);\n  for (int j = -1; j <= 1; j++) {\n    for (int i = -1; i <= 1; i++) {\n      vec2 s = site(base + vec2(float(i), float(j)));\n      float d = length(p - s);\n      if (d < d1) { d2 = d1; d1 = d; best = s; }\n      else if (d < d2) { d2 = d; }\n    }\n  }\n  vec3 c = imgCell(best * uCell / uSize, uCell * 0.8).rgb;\n  vec3 col = uPalOriginal ? c : nearestColor(c);\n  col *= 1.0 - uShade * smoothstep(0.0, 0.7, d1);\n  col = mix(col, uLeadColor, cover(d2 - d1, uLead));\n  return vec4(col, 1.0);\n}\n', "/app/effects/vhs.glsl": '// @name VHS Tape\n// @category Glitch\n// @description A worn videotape \u2013 tracking wobble, color bleed, noise and a curved CRT screen.\n// @palette original\n// @finish scanlines=0.35 vignette=0.5\n// @animated\n\nuniform float uWobble;  // @param label="Tracking wobble" min=0 max=8 step=0.1 default=2\nuniform float uBleed;   // @param label="Color bleed" min=0 max=12 step=0.1 default=4\nuniform float uNoise;   // @param label="Tape noise" min=0 max=1 step=0.01 default=0.25\nuniform float uCurve;   // @param label="Screen curve" min=0 max=0.3 step=0.005 default=0.08\n\nvec4 effect(vec2 uv) {\n  vec2 c = uv - 0.5;\n  vec2 cuv = 0.5 + c * (1.0 + uCurve * dot(c, c) * 4.0);\n  if (cuv.x < 0.0 || cuv.x > 1.0 || cuv.y < 0.0 || cuv.y > 1.0) return vec4(0.0, 0.0, 0.0, 1.0);\n  float line = floor(cuv.y * uSize.y);\n  float frame = floor(uTime * 30.0);\n  float wob = (hash(vec2(line, frame)) - 0.5) * uWobble + sin(cuv.y * 40.0 + uTime * 3.0) * uWobble * 0.3;\n  vec2 p = cuv + vec2(wob / uSize.x, 0.0);\n  vec2 b = vec2(uBleed / uSize.x, 0.0);\n  vec3 col = vec3(img(p + b).r, img(p).g, img(p - b).b);\n  col += (hash(vec2(floor(p.x * uSize.x * 0.5), line + frame * 17.0)) - 0.5) * uNoise * 0.5;\n  float roll = fract(uTime * 0.12);\n  col += smoothstep(0.03, 0.0, abs(cuv.y - roll)) * uNoise * hash(vec2(p.x * 300.0, line));\n  vec3 outc = uPalOriginal ? col : palSmooth(clamp(luma(col), 0.0, 1.0));\n  return vec4(clamp(outc, 0.0, 1.0), 1.0);\n}\n', "/app/effects/waveform.glsl": '// @name Waveform\n// @category Lines\n// @description Flowing lines that bend and swell with the light \u2013 glows beautifully.\n// @palette violet\n// @finish glow=0.6 glowSize=16\n// @animated param=uSpeed\n// @preset name="Acid Waves" uCell=6 uFreq=6 uAmp=0.35 uWarp=2.2 palette=acid glow=0.35\n// @preset name="Signal" uCell=5 uFreq=20 uAmp=0.25 uWarp=0.6 uSpeed=0.6 palette=phosphor glow=0.5\n\nuniform float uCell;    // @param label="Line spacing" min=2 max=40 step=0.5 default=7\nuniform float uFreq;    // @param label="Wave density" min=0 max=40 step=0.5 default=12\nuniform float uAmp;     // @param label="Wave height" min=0 max=3 step=0.01 default=0.6\nuniform float uWarp;    // @param label="Image warp" min=0 max=4 step=0.01 default=1.2\nuniform float uAngle;   // @param label="Angle" min=0 max=180 step=1 default=0\nuniform float uSpeed;   // @param label="Speed" min=0 max=4 step=0.01 default=0\nuniform bool uPaper;    // @param label="Ink on paper" default=false\n\nvec4 effect(vec2 uv) {\n  vec2 r = rot(uv * uSize, -uAngle);\n  vec3 c = imgCell(uv, uCell).rgb;\n  float lum = luma(c);\n  float t = inkAmount(lum);\n  float wave = sin(r.x / uSize.x * uFreq * TAU + uTime * uSpeed * 3.0) * uAmp * uCell;\n  float y = r.y + wave + lum * uWarp * uCell;\n  float d = abs(fract(y / uCell) - 0.5);\n  return vec4(ink(t, c), cover(d, 0.5 * t));\n}\n' };
+      BUILTIN = { "/app/effects/README.md": '# hombresai effects\n\nEvery file in this folder is one effect for the **Effects** section of hombresai. Effects are small GPU programs\n(GLSL ES 3.00 fragment shaders) that run live in the browser on images, videos and the camera \u2013 no AI, no cost.\n\n- `effects/*.glsl` \u2013 the effects that come with the app.\n- `effects/custom/*.glsl` \u2013 your own effects (made with the AI coder, saved from the code editor, or written by hand).\n  The app reloads them whenever you come back to its window, so you can edit them in any editor or coding agent.\n\n## File structure\n\n```glsl\n// @name Neon Lines\n// @category Lines\n// @description One sentence that explains the look.\n// @palette violet\n// @finish glow=0.5 glowSize=16\n// @preset name="Acid Variant" uSpacing=6 palette=acid glow=0.3\n\nuniform float uSpacing;  // @param label="Line spacing" min=2 max=40 step=0.5 default=7\nuniform bool uPaper;     // @param label="Ink on paper" default=false\n\nvec4 effect(vec2 uv) {\n  vec3 c = imgCell(uv, uSpacing).rgb;       // colour of the image around this pixel\n  float t = inkAmount(luma(c));             // 0..1, how much ink this area gets\n  float d = abs(fract(uv.y * uSize.y / uSpacing) - 0.5);\n  return vec4(ink(t, c), cover(d, 0.5 * t)); // rgb = ink colour, a = coverage (0 = background)\n}\n```\n\nThe app wraps the file with the shared header listed below and calls `effect(vUv)` for every pixel.\nDo not write `#version`, `precision`, `main()` or redeclare anything from the header.\n\n### Metadata comments (all optional except @name)\n\n| Line | Meaning |\n|---|---|\n| `// @name \u2026` | Name shown on the effect card. |\n| `// @category \u2026` | One of: Pixel, Dither, Print, Lines, Text, Color, Glitch, Edges, Distort (or a new one). |\n| `// @description \u2026` | One short sentence. |\n| `// @palette id` | Palette chosen when the effect is opened (ids below). |\n| `// @finish key=value \u2026` | Default finish: `glow` 0\u20131, `glowSize` 2\u201360, `glowThreshold` 0\u20131, `scanlines` 0\u20131, `vignette` 0\u20131, `grain` 0\u20131, `bg` = `auto` / `transparent` / `#rrggbb`. |\n| `// @animated` | The effect moves over time (uses `uTime`). `// @animated param=uSpeed` animates only while that slider is not 0 / that switch is on. |\n| `// @preset name="\u2026" \u2026` | An extra card with different slider values, palette or finish (`uName=value`, `palette=id`, finish keys). |\n\n### Sliders \u2013 `@param`\n\nEach uniform with a `// @param` comment becomes a control. Supported forms:\n\n```glsl\nuniform float uAmount;  // @param label="Amount" min=0 max=1 step=0.01 default=0.5     (slider)\nuniform int uMode;      // @param label="Mode" options="Lines,Dots,Waves" default=0      (dropdown, value = index)\nuniform bool uInvert;   // @param label="Invert" default=false                         (switch)\nuniform vec3 uTint;     // @param label="Tint" type=color default=#ff3366              (colour picker, rgb 0..1)\nuniform int uChars;     // @param label="Characters" type=charset default=classic      (character set for glyph())\nuniform int uKernel;    // @param label="Algorithm" type=kernel default=floyd          (error-diffusion algorithm)\n```\n\n`show="uMode>0"` (also `==`, `!=`, `<`, `>=`\u2026, or `show="original"` / `show="!original"` for the palette) shows a\ncontrol only when it matters.\n\nA bool named `uPaper` is special: when it is on, the lightest palette colour becomes the background and `ink()` /\n`inkAmount()` work with darkness (ink on paper) instead of light.\n\n### Error diffusion \u2013 `// @cpu diffusion`\n\nError diffusion (Floyd\u2013Steinberg, Atkinson\u2026) can\u2019t run in a shader, so the app does it on the CPU before your\nshader runs and hands you the result: `dithered(uv)` returns the dithered colour (alpha 0 on the background colour).\nThe CPU stage reads these sliders by name (declare the ones you need): `uCell` pixel size, `uKernel` algorithm\n(`type=kernel`), `uStrength` 0\u20131, `uThreshold` \u22120.5\u20260.5, `uSerpentine`, `uModulate` (0 none, 1 lines, 2 waves,\n3 rings, 4 dots, 5 flow, 6 noise), `uModAmount`, `uModScale` (design px), `uModAngle`, `uWarp`, `uSpeed`,\n`uNearest` (closest palette colour instead of a brightness ramp) and `uLevels` (for original colours).\nKernel ids: floyd, atkinson, jjn, stucki, burkes, sierra, sierra2, sierralite, falsefloyd, row, column.\n\n## Coordinates\n\n- `uv` \u2013 0..1 across the image, origin at the **bottom-left** (y goes up).\n- `uSize` \u2013 the design size in pixels (the long side is 1080). Measure every size in these pixels: `uv * uSize`.\n  Exports at 2\xD7 or 4\xD7 and videos at any resolution then look exactly like the preview.\n- `uOutSize` \u2013 the real output size in pixels (for anti-aliasing math only); `outScale()` = output px per design px.\n\n## Header \u2013 uniforms and helpers you can use\n\n```glsl\nuniform sampler2D uImage;  // the source image / video frame (already adjusted), mipmapped\nuniform vec2 uSize;        // design size in px\nuniform vec2 uOutSize;     // output size in px\nuniform float uTime;       // seconds since the effect started\nuniform vec3 uPal[16];     // the palette, darkest first (first = background)\nuniform int uPalN;         // number of palette colours (2..16)\nuniform bool uPalOriginal; // true when the user picked "Original colors"\nuniform bool uPaperMode;   // true when the effect\'s uPaper switch is on\nconst float PI, TAU;\n\nfloat luma(vec3 c);                    // perceived brightness 0..1\nvec4  img(vec2 uv);                    // sample the image\nvec4  imgCell(vec2 uv, float cellPx);  // average colour of a cellPx-sized area around uv (smooth, cheap)\nfloat outScale();                      // output px per design px\nvec2  rot(vec2 p, float degrees);      // rotate a point around the origin\nfloat hash(vec2 p);                    // random 0..1 from a position\nfloat ign(vec2 p);                     // interleaved-gradient noise 0..1 (good for dithering)\nfloat blueNoise(vec2 cell);            // blue-noise threshold 0..1 for a cell \u2013 the finest, pattern-free dither\nfloat bayer(vec2 cell, int n);         // ordered-dither threshold 0..1 for an n\xD7n matrix (2, 4, 8 or 16)\nfloat cover(float dist, float size);   // anti-aliased coverage: 1 where dist < size, 0 outside\nfloat inkAmount(float lum);            // lum, or 1 - lum in ink-on-paper mode\nvec3  palAt(int i);                    // palette colour i\nint   palIndex(float t);               // palette index for brightness t (stepped)\nvec3  pal(float t);                    // stepped palette colour for brightness t\nvec3  palSmooth(float t);              // smooth gradient through the palette\nvec3  ink(float amount, vec3 src);     // ink colour for amount 0..1 (palette without background, or src for original colours)\nint   nearestIndex(vec3 c);            // closest palette colour index\nvec3  nearestColor(vec3 c);            // closest palette colour (or c for original colours)\nvec4  paletteOut(int i);               // palette colour i as output (the background index becomes transparent)\nfloat glyph(int index, vec2 local, float cellPx); // coverage of character `index` at `local` (0..1 inside the cell)\nuniform int uGlyphCount;               // number of characters of the chosen character set\nuniform int uGlyphMode;                // 0 = ordered by density, 1 = the user\'s text in reading order, 2 = random (matrix)\nvec4  dithered(vec2 uv);               // result of the CPU error diffusion (only with // @cpu diffusion)\n```\n\n### Output\n\nReturn `vec4(rgb, alpha)`: `rgb` is the colour you draw, `alpha` is how much of the pixel it covers.\nAlpha 0 shows the background (palette background, a chosen colour, or transparency in PNG exports).\nEffects that recolour the whole picture return alpha 1.\n\n### Rules (WebGL2 / GLSL ES 3.00)\n\n- Float literals need a dot: `1.0`, not `1`. There is no automatic int \u2194 float conversion \u2013 use `float(i)` / `int(x)`.\n- Loops need a constant upper bound (`for (int i = 0; i < 32; i++)`), break early with `if (\u2026) break;`.\n- Use `img()` / `imgCell()` / `texture()`, never `texture2D` or `gl_FragColor`.\n- Helper functions must be defined before `effect()`. Keep it fast \u2013 it runs for every pixel of every video frame.\n- Sizes in design pixels, never in raw output pixels. Animate only with `uTime`.\n\n### Palette ids\n\nmono, newsprint, amber, phosphor, gold, blueprint, violet, acid, synth, blood, ice, thermal, gameboy, cga, pico8,\nc64, teletext, sepia, auto (the main colours of the user\u2019s image), original\n\n### Character set ids (for `type=charset`)\n\nclassic, dense, blocks, binary, braille, dots, hearts, matrix, text (the user\'s own text)\n', "/app/effects/ascii.glsl": '// @name ASCII\n// @category Text\n// @description Your image rebuilt from characters \u2013 pick a character set or type your own text.\n// @palette gold\n// @finish glow=0.4\n// @animated param=uSpeed\n// @preset name="Matrix Rain" uCharset=matrix uCell=12 uSpeed=1 palette=phosphor glow=0.55\n// @preset name="Amber Terminal" uCharset=dense uCell=8 palette=amber glow=0.4 scanlines=0.35\n// @preset name="Your Words" uCharset=text uCell=11 palette=violet glow=0.45\n\nuniform float uCell;     // @param label="Character size" min=4 max=48 step=1 default=10\nuniform int uCharset;    // @param label="Characters" type=charset default=classic\nuniform float uOffset;   // @param label="Character offset" min=0 max=8 step=1 default=0\nuniform float uCutoff;   // @param label="Cut-off" min=0 max=0.6 step=0.01 default=0.06\nuniform float uSpeed;    // @param label="Flicker speed" min=0 max=4 step=0.01 default=0\nuniform bool uPaper;     // @param label="Ink on paper" default=false\n\nvec4 effect(vec2 uv) {\n  vec2 cellSize = vec2(uCell * 0.6, uCell);\n  vec2 px = uv * uSize;\n  vec2 cell = floor(px / cellSize);\n  vec2 local = fract(px / cellSize);\n  vec3 c = imgCell((cell + 0.5) * cellSize / uSize, uCell).rgb;\n  float t = inkAmount(luma(c));\n  if (t < uCutoff) return vec4(ink(t, c), 0.0);\n  int count = max(uGlyphCount, 1);\n  int i;\n  if (uGlyphMode == 1) {\n    float cols = ceil(uSize.x / cellSize.x);\n    float row = floor(uSize.y / cellSize.y) - cell.y;\n    i = int(mod(row * cols + cell.x + row * uOffset, float(count)));\n  } else if (uGlyphMode == 2) {\n    i = int(hash(cell + floor(uTime * uSpeed * 6.0 + hash(cell.xx) * 4.0)) * float(count));\n  } else {\n    i = int(floor(t * float(count - 1) + 0.5 + uOffset));\n  }\n  return vec4(ink(t, c), glyph(i, local, uCell));\n}\n', "/app/effects/bit-crush.glsl": '// @name Bit Crush\n// @category Glitch\n// @description Digital decay \u2013 fewer bits per color, plus bit patterns that tear the image into bands.\n// @palette original\n// @animated param=uSpeed\n// @preset name="XOR Storm" uBits=4 uMode=1 uAmount=0.8 uScale=2 uSpeed=0.5\n\nuniform float uBits;     // @param label="Bits per channel" min=1 max=8 step=1 default=3\nuniform int uMode;       // @param label="Glitch" options="None,XOR pattern,Bit shift bands,Channel swap bands" default=1\nuniform float uAmount;   // @param label="Amount" min=0 max=1 step=0.01 default=0.5 show="uMode>0"\nuniform float uScale;    // @param label="Pattern scale" min=1 max=32 step=1 default=4 show="uMode>0"\nuniform float uSpeed;    // @param label="Speed" min=0 max=4 step=0.01 default=0 show="uMode>0"\n\nvec4 effect(vec2 uv) {\n  vec3 c = img(uv).rgb;\n  int bits = int(uBits);\n  int maxv = (1 << bits) - 1;\n  float levels = float(maxv);\n  ivec3 q = ivec3(floor(c * levels + 0.5));\n  float t = floor(uTime * uSpeed * 8.0);\n  vec2 cell = floor(uv * uSize / uScale);\n  float band = floor(uv.y * uSize.y / (uScale * 6.0));\n  if (uMode == 1) {\n    ivec2 p = ivec2(cell + t);\n    if (hash(cell + t * 0.37) < uAmount) q = q ^ ivec3((p.x ^ p.y) & maxv);\n  } else if (uMode == 2) {\n    if (hash(vec2(band, t)) < uAmount) {\n      int s = int(hash(vec2(band + 9.0, t)) * float(bits));\n      q = ((q << s) | (q >> (bits - s))) & maxv;\n    }\n  } else if (uMode == 3) {\n    if (hash(vec2(band, t + 3.0)) < uAmount) q = q.gbr;\n  }\n  vec3 col = vec3(q) / levels;\n  return vec4(uPalOriginal ? col : palSmooth(luma(col)), 1.0);\n}\n', "/app/effects/chromatic-aberration.glsl": '// @name Chromatic Aberration\n// @category Glitch\n// @description Color fringes like a cheap lens \u2013 red and blue drift apart toward the edges.\n// @palette original\n// @animated param=uPulse\n// @preset name="Prism Split" uMode=1 uAmount=14 uBlur=0\n\nuniform float uAmount;   // @param label="Amount" min=0 max=40 step=0.1 default=8\nuniform int uMode;       // @param label="Direction" options="Radial (lens),Horizontal,Vertical" default=0\nuniform float uFalloff;  // @param label="Edge falloff" min=0 max=3 step=0.01 default=1.2 show="uMode==0"\nuniform float uBlur;     // @param label="Smear" min=0 max=1 step=0.01 default=0.4\nuniform float uPulse;    // @param label="Pulse speed" min=0 max=4 step=0.01 default=0\n\nvec4 effect(vec2 uv) {\n  vec2 c = uv - 0.5;\n  vec2 dir = uMode == 0 ? c * pow(max(length(c) * 2.0, 1e-4), uFalloff) : (uMode == 1 ? vec2(0.5, 0.0) : vec2(0.0, 0.5));\n  float amount = uAmount * (1.0 + 0.6 * sin(uTime * uPulse * 3.0) * step(0.001, uPulse));\n  vec2 off = dir * amount * 2.0 / uSize;\n  float r = 0.0;\n  float b = 0.0;\n  for (int i = 0; i < 8; i++) {\n    float k = 1.0 - uBlur * float(i) / 7.0;\n    r += img(uv + off * k).r;\n    b += img(uv - off * k).b;\n  }\n  vec3 col = vec3(r / 8.0, img(uv).g, b / 8.0);\n  return vec4(uPalOriginal ? col : palSmooth(luma(col)), 1.0);\n}\n', "/app/effects/cmyk-halftone.glsl": '// @name CMYK Halftone\n// @category Print\n// @description Four rotated ink screens \u2013 cyan, magenta, yellow and black \u2013 like real offset print.\n// @palette original\n// @preset name="Comic Print" uCell=10 uInk=1.15 uBlack=0.9 uPaperTone=#fff4dc\n// @preset name="Fine Print" uCell=4 uInk=1 uBlack=0.7\n\nuniform float uCell;       // @param label="Screen size" min=3 max=40 step=0.5 default=8\nuniform float uInk;        // @param label="Ink" min=0.3 max=2 step=0.01 default=1\nuniform float uBlack;      // @param label="Black generation" min=0 max=1 step=0.01 default=0.8\nuniform float uRotation;   // @param label="Screen rotation" min=0 max=90 step=1 default=0\nuniform vec3 uPaperTone;   // @param label="Paper" type=color default=#ffffff\n\nvec4 toCmyk(vec3 c) {\n  float k = (1.0 - max(c.r, max(c.g, c.b))) * uBlack;\n  vec3 cmy = (1.0 - c - k) / max(1.0 - k, 0.001);\n  return vec4(clamp(cmy, 0.0, 1.0), k);\n}\n\n// coverage of one ink: dots on a screen rotated by `angle`, sized by that ink\'s amount at the dot centre\nfloat screen(vec2 px, float angle, int ink) {\n  vec2 r = rot(px, -angle);\n  vec2 cell = floor(r / uCell);\n  vec2 center = (cell + 0.5) * uCell;\n  vec4 s = toCmyk(imgCell(rot(center, angle) / uSize, uCell).rgb);\n  float amount = ink == 0 ? s.x : (ink == 1 ? s.y : (ink == 2 ? s.z : s.w));\n  amount = clamp(amount * uInk, 0.0, 1.0);\n  return cover(length((r - center) / uCell), sqrt(amount / PI));\n}\n\nvec4 effect(vec2 uv) {\n  vec2 px = uv * uSize;\n  float c = screen(px, 15.0 + uRotation, 0);\n  float m = screen(px, 75.0 + uRotation, 1);\n  float y = screen(px, uRotation, 2);\n  float k = screen(px, 45.0 + uRotation, 3);\n  vec3 col = uPaperTone;\n  col *= mix(vec3(1.0), vec3(0.0, 0.68, 0.94), c);\n  col *= mix(vec3(1.0), vec3(0.93, 0.0, 0.55), m);\n  col *= mix(vec3(1.0), vec3(1.0, 0.93, 0.0), y);\n  col *= mix(vec3(1.0), vec3(0.1), k);\n  return vec4(uPalOriginal ? col : palSmooth(luma(col)), 1.0);\n}\n', "/app/effects/contour.glsl": '// @name Contour Map\n// @category Edges\n// @description Topographic lines that follow the brightness of the image.\n// @palette ice\n// @finish glow=0.2\n// @preset name="Topo Fill" uLevels=10 uFill=0.55 palette=thermal glow=0\n\nuniform float uLevels;  // @param label="Levels" min=3 max=40 step=1 default=12\nuniform float uWidth;   // @param label="Line width" min=0.3 max=6 step=0.1 default=1.3\nuniform float uSmooth;  // @param label="Smoothing" min=1 max=32 step=0.5 default=6\nuniform float uFill;    // @param label="Fill" min=0 max=1 step=0.01 default=0\n\nvec4 effect(vec2 uv) {\n  vec3 src = img(uv).rgb;\n  float t = luma(textureLod(uImage, uv, log2(max(uSmooth * outScale(), 1.0))).rgb);\n  float f = t * uLevels;\n  float d = abs(fract(f + 0.5) - 0.5);\n  float w = max(fwidth(f), 1e-5);\n  float line = clamp(uWidth * outScale() * 0.5 - d / w + 0.5, 0.0, 1.0);\n  vec3 fillCol = uPalOriginal ? src * 0.6 : pal(floor(f) / uLevels);\n  float a = max(line, uFill);\n  return vec4(mix(fillCol, ink(t, src), line / max(a, 0.001)), a);\n}\n', "/app/effects/crosshatch.glsl": '// @name Crosshatch\n// @category Print\n// @description Pen-and-ink hatching that layers up in the shadows.\n// @palette sepia\n// @preset name="Blueprint Sketch" uCell=6 uWeight=0.18 uPaper=false palette=blueprint\n\nuniform float uCell;    // @param label="Spacing" min=3 max=30 step=0.5 default=7\nuniform float uWeight;  // @param label="Line weight" min=0.05 max=0.6 step=0.01 default=0.22\nuniform bool uPaper;    // @param label="Ink on paper" default=true\n\nfloat hatch(vec2 px, float angle, float spacing) {\n  vec2 r = rot(px, -angle);\n  return cover(abs(fract(r.y / spacing) - 0.5), uWeight * 0.5);\n}\n\nvec4 effect(vec2 uv) {\n  vec2 px = uv * uSize;\n  vec3 c = imgCell(uv, uCell * 0.5).rgb;\n  float t = inkAmount(luma(c));\n  float a = hatch(px, 45.0, uCell) * smoothstep(0.08, 0.16, t);\n  a = max(a, hatch(px, -45.0, uCell) * smoothstep(0.30, 0.38, t));\n  a = max(a, hatch(px, 0.0, uCell) * smoothstep(0.52, 0.60, t));\n  a = max(a, hatch(px, 90.0, uCell * 0.5) * smoothstep(0.74, 0.82, t));\n  return vec4(ink(t, c), a);\n}\n', "/app/effects/distort.glsl": '// @name Distort\n// @category Distort\n// @description Swirl, ripple, bulge, pinch or wave the picture \u2013 it moves while Speed is above 0.\n// @palette original\n// @animated param=uSpeed\n// @preset name="Ripple" uMode=1 uAmount=1.2 uFreq=14 uSpeed=0.8\n// @preset name="Fisheye" uMode=2 uAmount=1.3 uRadius=0.9\n\nuniform int uMode;       // @param label="Mode" options="Swirl,Ripple,Bulge,Pinch,Waves" default=0\nuniform float uAmount;   // @param label="Amount" min=-2 max=2 step=0.01 default=0.8\nuniform float uRadius;   // @param label="Radius" min=0.05 max=1.5 step=0.01 default=0.6\nuniform float uFreq;     // @param label="Frequency" min=1 max=60 step=0.5 default=12 show="uMode==1"\nuniform float uCenterX;  // @param label="Center X" min=0 max=1 step=0.01 default=0.5\nuniform float uCenterY;  // @param label="Center Y" min=0 max=1 step=0.01 default=0.5\nuniform float uSpeed;    // @param label="Speed" min=0 max=4 step=0.01 default=0\n\nvec4 effect(vec2 uv) {\n  float aspect = uSize.x / uSize.y;\n  vec2 center = vec2(uCenterX, uCenterY);\n  vec2 d = (uv - center) * vec2(aspect, 1.0);\n  float r = length(d);\n  float t = uTime * uSpeed;\n  float k = clamp(1.0 - r / uRadius, 0.0, 1.0);\n  vec2 q = d;\n  if (uMode == 0) q = rot(d, degrees(uAmount * 3.0 * k * k + t * k));\n  else if (uMode == 1) q = d + normalize(d + 1e-6) * sin(r * uFreq * TAU - t * 4.0) * 0.02 * uAmount * k;\n  else if (uMode == 2) q = d * (1.0 - uAmount * 0.5 * k * k);\n  else if (uMode == 3) q = d * (1.0 + uAmount * 0.5 * k * k);\n  else q = d + vec2(sin(d.y * 36.0 + t * 3.0), sin(d.x * 36.0 + t * 2.0)) * 0.015 * uAmount;\n  vec2 s = center + q / vec2(aspect, 1.0);\n  s = 1.0 - abs(1.0 - mod(s, 2.0));\n  vec3 col = img(s).rgb;\n  return vec4(uPalOriginal ? col : palSmooth(luma(col)), 1.0);\n}\n', "/app/effects/dither.glsl": '// @name Ordered Dither\n// @category Dither\n// @description Threshold-matrix dithering \u2013 crisp 1-bit, pattern and retro looks that stay stable on video.\n// @palette mono\n// @animated param=uShimmer\n// @preset name="Mac Classic" uCell=2 uPattern=2 palette=newsprint\n// @preset name="Handheld Dither" uCell=3 uPattern=1 palette=gameboy\n// @preset name="Clustered Print" uCell=2 uPattern=4 palette=sepia\n// @preset name="Thermal Dither" uCell=2 uPattern=3 palette=thermal glow=0.35\n// @preset name="Blue Noise" uCell=1 uPattern=8 palette=mono\n// @preset name="Ring Pattern" uCell=2 uPattern=10 palette=synth glow=0.3\n// @preset name="Hard Threshold" uCell=1 uSpread=0 palette=mono\n\nuniform float uCell;     // @param label="Pixel size" min=1 max=16 step=1 default=2\nuniform int uPattern;    // @param label="Pattern" options="Bayer 2\xD72,Bayer 4\xD74,Bayer 8\xD78,Bayer 16\xD716,Clustered dots,Lines,Diagonal lines,Noise,Blue noise,Crosses,Rings,Waves,Checker,Diamonds" default=2\nuniform float uSpread;   // @param label="Spread" min=0 max=1.5 step=0.01 default=1\nuniform float uShimmer;  // @param label="Shimmer (animate)" min=0 max=4 step=0.01 default=0\nuniform float uLevels;   // @param label="Color levels" min=2 max=8 step=1 default=3 show="original"\n\nfloat threshold(vec2 cell) {\n  if (uPattern <= 3) return bayer(cell, uPattern == 0 ? 2 : (uPattern == 1 ? 4 : (uPattern == 2 ? 8 : 16)));\n  if (uPattern == 4) return 0.5 + 0.25 * (cos(TAU * cell.x / 6.0) + cos(TAU * cell.y / 6.0));\n  if (uPattern == 5) return fract((cell.y + 0.5) / 4.0);\n  if (uPattern == 6) return fract((cell.x + cell.y + 0.5) / 6.0);\n  if (uPattern == 7) return ign(cell);\n  if (uPattern == 8) return blueNoise(cell);\n  if (uPattern == 9) {\n    vec2 f = abs(fract(cell / 6.0) - 0.5);\n    return min(f.x, f.y) * 2.0;\n  }\n  if (uPattern == 10) return fract(length(cell - uSize / uCell * 0.5) / 5.0);\n  if (uPattern == 11) return fract((cell.y + 2.0 * sin(cell.x * 0.35)) / 5.0);\n  if (uPattern == 12) return mod(cell.x + cell.y, 2.0) * 0.5 + 0.25;\n  vec2 f = abs(fract(cell / 6.0) - 0.5);\n  return f.x + f.y;\n}\n\nvec4 effect(vec2 uv) {\n  vec2 cell = floor(uv * uSize / uCell);\n  vec3 c = imgCell((cell + 0.5) * uCell / uSize, uCell).rgb;\n  vec2 shift = floor(uTime * uShimmer * 12.0) * vec2(3.0, 7.0);\n  float th = (threshold(cell + shift) - 0.5) * uSpread;\n  if (uPalOriginal) {\n    float l = uLevels - 1.0;\n    return vec4(clamp(floor(c * l + 0.5 + th), 0.0, l) / l, 1.0);\n  }\n  float top = float(uPalN - 1);\n  int i = int(clamp(floor(luma(c) * top + 0.5 + th), 0.0, top));\n  return paletteOut(i);\n}\n', "/app/effects/error-diffusion.glsl": '// @name Error Diffusion\n// @category Dither\n// @description Classic error-diffusion dithering \u2013 Floyd\u2013Steinberg, Atkinson and friends \u2013 at any pixel size.\n// @cpu diffusion\n// @palette mono\n// @animated param=uSpeed\n// @preset name="Atkinson Paper" uKernel=atkinson uCell=2 palette=newsprint\n// @preset name="Modulated Lines" uModulate=1 uModAmount=0.9 uModScale=7 uModAngle=0 palette=ice glow=0.3\n// @preset name="Flow Lines" uModulate=5 uModAmount=1 uModScale=6 uWarp=2 uCell=2 palette=violet glow=0.5\n// @preset name="Acid Waves" uModulate=2 uModAmount=0.85 uModScale=8 uCell=2 palette=acid glow=0.25\n// @preset name="Ring Ripples" uModulate=3 uModAmount=0.8 uModScale=10 uCell=2 palette=synth glow=0.35\n// @preset name="Retro Color" uNearest=true uCell=3 palette=pico8\n// @preset name="Streaks" uKernel=row uCell=2 uStrength=0.9 palette=blood glow=0.3\n// @preset name="Riemersma Organic" uKernel=riemersma uCell=2 palette=sepia\n// @preset name="Glow Dither" uKernel=stevensonarce uCell=2 palette=ice glow=0.85 glowSize=8 glowThreshold=0.45\n\nuniform float uCell;       // @param label="Pixel size" min=1 max=24 step=1 default=2\nuniform int uKernel;       // @param label="Algorithm" type=kernel default=floyd\nuniform float uStrength;   // @param label="Diffusion" min=0 max=1 step=0.01 default=1\nuniform float uThreshold;  // @param label="Threshold" min=-0.5 max=0.5 step=0.01 default=0\nuniform bool uSerpentine;  // @param label="Serpentine scan" default=true\nuniform int uModulate;     // @param label="Modulation" options="None,Lines,Waves,Rings,Dots,Flow,Noise" default=0\nuniform float uModAmount;  // @param label="Modulation amount" min=0 max=1 step=0.01 default=0.8 show="uModulate>0"\nuniform float uModScale;   // @param label="Modulation scale" min=2 max=80 step=0.5 default=8 show="uModulate>0"\nuniform float uModAngle;   // @param label="Modulation angle" min=0 max=180 step=1 default=0 show="uModulate>0"\nuniform float uWarp;       // @param label="Flow warp" min=0 max=6 step=0.01 default=1.5 show="uModulate==5"\nuniform float uSpeed;      // @param label="Speed" min=0 max=4 step=0.01 default=0 show="uModulate>0"\nuniform bool uNearest;     // @param label="Closest palette color" default=false show="!original"\nuniform float uLevels;     // @param label="Color levels" min=2 max=8 step=1 default=3 show="original"\n\n// The dithering itself runs on the CPU (see @cpu); here it is only drawn as crisp big pixels.\nvec4 effect(vec2 uv) {\n  return dithered(uv);\n}\n', "/app/effects/glitch.glsl": '// @name Glitch\n// @category Glitch\n// @description Torn slices, RGB split and digital noise \u2013 it moves while Speed is above 0.\n// @palette original\n// @animated param=uSpeed\n\nuniform float uShift;   // @param label="RGB split" min=0 max=40 step=0.5 default=6\nuniform float uSlices;  // @param label="Slices" min=0 max=60 step=1 default=16\nuniform float uOffset;  // @param label="Slice offset" min=0 max=200 step=1 default=40\nuniform float uNoise;   // @param label="Noise" min=0 max=1 step=0.01 default=0.15\nuniform float uSpeed;   // @param label="Speed" min=0 max=4 step=0.01 default=1\nuniform float uSeed;    // @param label="Seed" min=1 max=99 step=1 default=7\n\nvec4 effect(vec2 uv) {\n  float tm = floor(uTime * uSpeed * 10.0);\n  vec2 px = uv * uSize;\n  float band = floor((1.0 - uv.y) * max(uSlices, 1.0) * 3.0);\n  float shift = 0.0;\n  if (uSlices > 0.0 && hash(vec2(band, uSeed + tm)) > 1.0 - uSlices / 90.0) {\n    shift = (hash(vec2(band + 17.0, uSeed - tm)) - 0.5) * 2.0 * uOffset;\n  }\n  vec2 p = px + vec2(shift, 0.0);\n  vec2 s = vec2(uShift, 0.0);\n  vec3 c = vec3(img((p + s) / uSize).r, img(p / uSize).g, img((p - s) / uSize).b);\n  c += (hash(floor(px) + tm * 13.1) - 0.5) * uNoise;\n  float line = step(0.996, hash(vec2(floor(px.y), tm + uSeed)));\n  c = mix(c, vec3(1.0), line * uNoise);\n  vec3 col = uPalOriginal ? c : palSmooth(clamp(luma(c), 0.0, 1.0));\n  return vec4(clamp(col, 0.0, 1.0), 1.0);\n}\n', "/app/effects/gradient-map.glsl": '// @name Gradient Map\n// @category Color\n// @description Maps the brightness onto a palette \u2013 duotones, thermal camera, neon.\n// @palette thermal\n// @preset name="Duotone" palette=synth\n// @preset name="Posterize" uSteps=5 palette=ice\n\nuniform float uSteps;  // @param label="Steps (0 = smooth)" min=0 max=16 step=1 default=0\nuniform float uMix;    // @param label="Amount" min=0 max=1 step=0.01 default=1\n\nvec4 effect(vec2 uv) {\n  vec3 src = img(uv).rgb;\n  float t = luma(src);\n  if (uSteps >= 2.0) t = floor(t * uSteps) / (uSteps - 1.0);\n  vec3 col = uPalOriginal ? src : palSmooth(clamp(t, 0.0, 1.0));\n  return vec4(mix(src, col, uMix), 1.0);\n}\n', "/app/effects/grain-dither.glsl": '// @name Grain Dither\n// @category Dither\n// @description Noise-based dithering with a film-grain feel \u2013 switch on the animation for video.\n// @palette mono\n// @animated param=uAnimate\n// @preset name="Night Vision" uCell=2 uAnimate=true palette=phosphor glow=0.45 scanlines=0.35 vignette=0.6\n\nuniform float uCell;     // @param label="Pixel size" min=1 max=12 step=1 default=1\nuniform float uSpread;   // @param label="Spread" min=0 max=1.5 step=0.01 default=1\nuniform bool uAnimate;   // @param label="Animate grain" default=false\nuniform float uLevels;   // @param label="Color levels" min=2 max=8 step=1 default=3 show="original"\n\nvec4 effect(vec2 uv) {\n  vec2 cell = floor(uv * uSize / uCell);\n  vec3 c = imgCell((cell + 0.5) * uCell / uSize, uCell).rgb;\n  float frame = uAnimate ? floor(uTime * 24.0) : 0.0;\n  float th = (ign(cell + frame * vec2(5.588238, 3.17)) - 0.5) * uSpread;\n  if (uPalOriginal) {\n    float l = uLevels - 1.0;\n    return vec4(clamp(floor(c * l + 0.5 + th), 0.0, l) / l, 1.0);\n  }\n  float top = float(uPalN - 1);\n  int i = int(clamp(floor(luma(c) * top + 0.5 + th), 0.0, top));\n  return paletteOut(i);\n}\n', "/app/effects/halftone.glsl": '// @name Halftone\n// @category Print\n// @description A rotated dot screen like a printed magazine \u2013 dots grow with the ink (or the light).\n// @palette newsprint\n// @preset name="Pop Dots" uCell=12 uPaper=false palette=synth glow=0.3\n// @preset name="Comic Lines" uCell=8 uShape=3 uAngle=30 palette=blood\n\nuniform float uCell;    // @param label="Dot spacing" min=3 max=60 step=0.5 default=9\nuniform float uAngle;   // @param label="Angle" min=0 max=90 step=1 default=45\nuniform int uShape;     // @param label="Shape" options="Circle,Square,Diamond,Line" default=0\nuniform bool uPaper;    // @param label="Ink on paper" default=true\n\nvec4 effect(vec2 uv) {\n  vec2 r = rot(uv * uSize, -uAngle);\n  vec2 cell = floor(r / uCell);\n  vec2 center = (cell + 0.5) * uCell;\n  vec3 c = imgCell(rot(center, uAngle) / uSize, uCell).rgb;\n  float t = inkAmount(luma(c));\n  vec2 d = (r - center) / uCell;\n  float dist;\n  float size;\n  if (uShape == 0) { dist = length(d); size = sqrt(t / PI); }\n  else if (uShape == 1) { dist = max(abs(d.x), abs(d.y)); size = 0.5 * sqrt(t); }\n  else if (uShape == 2) { dist = abs(d.x) + abs(d.y); size = sqrt(t * 0.5); }\n  else { dist = abs(d.y); size = 0.5 * t; }\n  return vec4(ink(t, c), cover(dist, size));\n}\n', "/app/effects/jpeg-glitch.glsl": '// @name JPEG Glitch\n// @category Glitch\n// @description Broken compression \u2013 blocky artefacts, shifted blocks, swapped colors and ringing.\n// @palette original\n// @animated param=uSpeed\n// @preset name="Datamosh" uBlock=16 uQuality=0.1 uCorrupt=0.75 uChroma=0.9 uSpeed=0.6\n\nuniform float uBlock;    // @param label="Block size" min=4 max=64 step=1 default=12\nuniform float uQuality;  // @param label="Quality" min=0 max=1 step=0.01 default=0.25\nuniform float uCorrupt;  // @param label="Corruption" min=0 max=1 step=0.01 default=0.35\nuniform float uChroma;   // @param label="Color bleed" min=0 max=1 step=0.01 default=0.6\nuniform float uSpeed;    // @param label="Speed" min=0 max=4 step=0.01 default=0\nuniform float uSeed;     // @param label="Seed" min=1 max=99 step=1 default=11\n\nvec3 toYcc(vec3 c) {\n  return vec3(dot(c, vec3(0.299, 0.587, 0.114)), dot(c, vec3(-0.1687, -0.3313, 0.5)) + 0.5, dot(c, vec3(0.5, -0.4187, -0.0813)) + 0.5);\n}\n\nvec3 toRgb(vec3 y) {\n  float cb = y.y - 0.5;\n  float cr = y.z - 0.5;\n  return vec3(y.x + 1.402 * cr, y.x - 0.344136 * cb - 0.714136 * cr, y.x + 1.772 * cb);\n}\n\nvec4 effect(vec2 uv) {\n  float tm = floor(uTime * uSpeed * 6.0);\n  vec2 px = uv * uSize;\n  vec2 block = floor(px / uBlock);\n  float h = hash(block + vec2(uSeed, tm));\n  // corrupted blocks show data from elsewhere in the row (or a row nearby)\n  vec2 src = block;\n  if (h < uCorrupt * 0.5) src.x += floor((hash(block.yx + uSeed + tm) - 0.5) * 12.0);\n  if (h > 1.0 - uCorrupt * 0.15) src.y += floor((hash(block + 3.1 + tm) - 0.5) * 4.0);\n  vec2 local = px - block * uBlock;\n  vec3 ycc = toYcc(img((src * uBlock + local) / uSize).rgb);\n  vec3 avg = toYcc(imgCell((src + 0.5) * uBlock / uSize, uBlock).rgb);\n  // low quality = flat blocks with few brightness steps\n  ycc.x = mix(avg.x, ycc.x, mix(0.15, 1.0, uQuality));\n  float steps = mix(4.0, 32.0, uQuality);\n  ycc.x = floor(ycc.x * steps + 0.5) / steps;\n  // colour is stored at half resolution and coarsely \u2013 it bleeds over the blocks\n  vec3 chroma = toYcc(imgCell((floor(src / 2.0) * 2.0 + 1.0) * uBlock / uSize, uBlock * 2.0).rgb);\n  ycc.yz = mix(ycc.yz, floor(chroma.yz * 6.0 + 0.5) / 6.0, uChroma);\n  if (h > 1.0 - uCorrupt * 0.25) ycc.yz = ycc.zy;\n  // ringing inside the damaged blocks\n  float ring = cos(PI * local.x / uBlock * (1.0 + floor(h * 4.0))) * cos(PI * local.y / uBlock * (1.0 + floor(h * 3.0)));\n  ycc.x += ring * 0.08 * uCorrupt * step(h, uCorrupt);\n  vec3 col = clamp(toRgb(ycc), 0.0, 1.0);\n  return vec4(uPalOriginal ? col : palSmooth(luma(col)), 1.0);\n}\n', "/app/effects/kaleidoscope.glsl": '// @name Kaleidoscope\n// @category Distort\n// @description Mirrored slices around the center \u2013 set a spin speed to make it turn.\n// @palette original\n// @animated param=uSpin\n\nuniform float uSegments;  // @param label="Segments" min=2 max=24 step=1 default=8\nuniform float uRotate;    // @param label="Rotation" min=0 max=360 step=1 default=0\nuniform float uZoom;      // @param label="Zoom" min=0.3 max=3 step=0.01 default=1\nuniform float uSpin;      // @param label="Spin speed" min=-2 max=2 step=0.01 default=0\n\nvec4 effect(vec2 uv) {\n  float m = min(uSize.x, uSize.y);\n  vec2 p = (uv - 0.5) * uSize / m;\n  float a = atan(p.y, p.x) + radians(uRotate) + uTime * uSpin;\n  float r = length(p) / uZoom;\n  float seg = TAU / uSegments;\n  a = mod(a, seg);\n  a = abs(a - seg * 0.5);\n  vec2 s = 0.5 + vec2(cos(a), sin(a)) * r * m / uSize;\n  s = 1.0 - abs(1.0 - mod(s, 2.0));\n  vec3 c = img(s).rgb;\n  return vec4(uPalOriginal ? c : palSmooth(luma(c)), 1.0);\n}\n', "/app/effects/led-wall.glsl": '// @name LED Wall\n// @category Pixel\n// @description A giant LED screen \u2013 round lights in the real colors of the image.\n// @palette original\n// @finish glow=0.45 glowSize=10\n// @preset name="Scoreboard" uCell=8 uRound=false uGap=0.25 palette=amber glow=0.6\n\nuniform float uCell;   // @param label="LED size" min=3 max=48 step=1 default=10\nuniform float uGap;    // @param label="Gap" min=0 max=0.7 step=0.01 default=0.2\nuniform bool uRound;   // @param label="Round LEDs" default=true\nuniform float uBoost;  // @param label="Brightness" min=0.5 max=2.5 step=0.01 default=1.25\n\nvec4 effect(vec2 uv) {\n  vec2 px = uv * uSize;\n  vec2 cell = floor(px / uCell);\n  vec2 d = (px - (cell + 0.5) * uCell) / uCell;\n  vec3 c = imgCell((cell + 0.5) * uCell / uSize, uCell).rgb;\n  float dist = uRound ? length(d) : max(abs(d.x), abs(d.y));\n  float a = cover(dist, 0.5 - uGap * 0.5);\n  vec3 col = uPalOriginal ? min(c * uBoost, 1.0) : pal(min(luma(c) * uBoost, 1.0));\n  return vec4(col, a);\n}\n', "/app/effects/line-screen.glsl": '// @name Line Screen\n// @category Lines\n// @description Parallel lines whose thickness follows the light \u2013 scan-line and engraving looks.\n// @palette acid\n// @finish glow=0.25\n// @preset name="Engraving" uCell=4 uAngle=30 uPaper=true palette=sepia glow=0\n\nuniform float uCell;   // @param label="Line spacing" min=2 max=40 step=0.5 default=6\nuniform float uAngle;  // @param label="Angle" min=0 max=180 step=1 default=0\nuniform bool uPaper;   // @param label="Ink on paper" default=false\n\nvec4 effect(vec2 uv) {\n  vec2 r = rot(uv * uSize, -uAngle);\n  float row = floor(r.y / uCell);\n  vec2 center = rot(vec2(r.x, (row + 0.5) * uCell), uAngle);\n  vec3 c = imgCell(center / uSize, uCell * 0.75).rgb;\n  float t = inkAmount(luma(c));\n  float d = abs(fract(r.y / uCell) - 0.5);\n  return vec4(ink(t, c), cover(d, 0.5 * t));\n}\n', "/app/effects/neon-edges.glsl": '// @name Neon Edges\n// @category Edges\n// @description Outlines traced in glowing neon \u2013 the colors follow the brightness of the image.\n// @palette synth\n// @finish glow=0.75 glowSize=18\n// @preset name="Chalk" uStrength=2.5 uWidth=1.2 uBase=0 palette=mono glow=0.15\n\nuniform float uStrength;  // @param label="Edge strength" min=0.5 max=10 step=0.1 default=3.5\nuniform float uWidth;     // @param label="Line width" min=0.5 max=8 step=0.1 default=1.5\nuniform float uBase;      // @param label="Original image" min=0 max=1 step=0.01 default=0.1\n\nfloat lumAt(vec2 uv, float lod) {\n  return luma(textureLod(uImage, uv, lod).rgb);\n}\n\nvec4 effect(vec2 uv) {\n  vec2 o = uWidth / uSize;\n  float lod = log2(max(uWidth * outScale(), 1.0));\n  float tl = lumAt(uv + vec2(-o.x, o.y), lod);\n  float tc = lumAt(uv + vec2(0.0, o.y), lod);\n  float tr = lumAt(uv + vec2(o.x, o.y), lod);\n  float ml = lumAt(uv + vec2(-o.x, 0.0), lod);\n  float mr = lumAt(uv + vec2(o.x, 0.0), lod);\n  float bl = lumAt(uv + vec2(-o.x, -o.y), lod);\n  float bc = lumAt(uv + vec2(0.0, -o.y), lod);\n  float br = lumAt(uv + vec2(o.x, -o.y), lod);\n  float gx = (tr + 2.0 * mr + br) - (tl + 2.0 * ml + bl);\n  float gy = (tl + 2.0 * tc + tr) - (bl + 2.0 * bc + br);\n  float e = clamp(length(vec2(gx, gy)) * uStrength * 0.5, 0.0, 1.0);\n  vec3 src = img(uv).rgb;\n  vec3 col = uPalOriginal ? src / max(max(src.r, max(src.g, src.b)), 0.05) : ink(luma(src), src);\n  float a = clamp(e + uBase, 0.0, 1.0);\n  return vec4(mix(src, col, e / max(a, 0.001)), a);\n}\n', "/app/effects/pixel-art.glsl": '// @name Pixel Art\n// @category Pixel\n// @description Chunky pixels snapped to a palette \u2013 sprite and retro-console looks.\n// @palette pico8\n// @preset name="Game Boy" uCell=6 uNearest=false palette=gameboy\n// @preset name="CGA Pop" uCell=5 palette=cga\n\nuniform float uCell;    // @param label="Pixel size" min=1 max=64 step=1 default=8\nuniform bool uNearest;  // @param label="Closest palette color" default=true\nuniform float uLevels;  // @param label="Color levels" min=2 max=16 step=1 default=6 show="original"\n\nvec4 effect(vec2 uv) {\n  vec2 cell = floor(uv * uSize / uCell);\n  vec3 c = imgCell((cell + 0.5) * uCell / uSize, uCell).rgb;\n  if (uPalOriginal) {\n    float l = uLevels - 1.0;\n    return vec4(floor(c * l + 0.5) / l, 1.0);\n  }\n  int i = uNearest ? nearestIndex(c) : palIndex(luma(c));\n  return paletteOut(i);\n}\n', "/app/effects/pixel-smear.glsl": '// @name Pixel Smear\n// @category Glitch\n// @description A pixel-sorting look \u2013 bright areas drip and streak in one direction.\n// @palette original\n// @preset name="Neon Drip" uLength=180 uThreshold=0.45 palette=synth glow=0.4\n\nuniform float uLength;     // @param label="Length" min=0 max=400 step=1 default=120\nuniform float uThreshold;  // @param label="Threshold" min=0 max=1 step=0.01 default=0.5\nuniform float uAngle;      // @param label="Direction" min=0 max=360 step=1 default=270\nuniform float uFade;       // @param label="Fade" min=0 max=1 step=0.01 default=0.35\n\nvec4 effect(vec2 uv) {\n  vec2 dir = rot(vec2(1.0, 0.0), uAngle) / uSize;\n  vec3 best = img(uv).rgb;\n  float bestL = luma(best);\n  for (int i = 1; i <= 48; i++) {\n    float k = float(i) / 48.0;\n    vec3 s = img(uv - dir * k * uLength).rgb;\n    float l = luma(s) * (1.0 - k * uFade);\n    if (l > uThreshold && l > bestL) {\n      best = s * (1.0 - k * uFade);\n      bestL = l;\n    }\n  }\n  vec3 col = uPalOriginal ? best : palSmooth(clamp(luma(best), 0.0, 1.0));\n  return vec4(col, 1.0);\n}\n', "/app/effects/relief.glsl": '// @name Relief\n// @category Edges\n// @description Embossed metal or paper \u2013 the image pressed into a surface lit from one side.\n// @palette original\n// @preset name="Gold Foil" uDepth=3 palette=gold glow=0.25\n\nuniform float uDepth;   // @param label="Depth" min=0 max=8 step=0.05 default=2.5\nuniform float uLight;   // @param label="Light angle" min=0 max=360 step=1 default=135\nuniform float uSoft;    // @param label="Softness" min=0.5 max=8 step=0.1 default=1.5\nuniform float uColor;   // @param label="Keep color" min=0 max=1 step=0.01 default=0 show="original"\n\nfloat lumAt(vec2 uv, float lod) {\n  return luma(textureLod(uImage, uv, lod).rgb);\n}\n\nvec4 effect(vec2 uv) {\n  vec2 o = uSoft / uSize;\n  float lod = log2(max(uSoft * outScale(), 1.0));\n  float dx = lumAt(uv - vec2(o.x, 0.0), lod) - lumAt(uv + vec2(o.x, 0.0), lod);\n  float dy = lumAt(uv - vec2(0.0, o.y), lod) - lumAt(uv + vec2(0.0, o.y), lod);\n  vec3 n = normalize(vec3(dx * uDepth, dy * uDepth, 1.0));\n  vec3 l = normalize(vec3(rot(vec2(1.0, 0.0), uLight), 0.8));\n  float shade = clamp(dot(n, l), 0.0, 1.0);\n  if (!uPalOriginal) return vec4(palSmooth(shade), 1.0);\n  vec3 base = mix(vec3(0.62), img(uv).rgb, uColor);\n  return vec4(clamp(base * (0.35 + shade), 0.0, 1.0), 1.0);\n}\n', "/app/effects/signal-jitter.glsl": '// @name Signal Jitter\n// @category Glitch\n// @description Lines of the picture slip sideways like a bad video signal, with a rolling sync bar.\n// @palette original\n// @animated param=uSpeed\n\nuniform float uShift;    // @param label="Shift" min=0 max=200 step=1 default=40\nuniform float uLines;    // @param label="Line height" min=1 max=40 step=1 default=3\nuniform float uChance;   // @param label="Amount" min=0 max=1 step=0.01 default=0.3\nuniform float uWave;     // @param label="Wave" min=0 max=60 step=0.5 default=6\nuniform float uBar;      // @param label="Sync bar" min=0 max=1 step=0.01 default=0.4\nuniform float uSpeed;    // @param label="Speed" min=0 max=4 step=0.01 default=1\n\nvec4 effect(vec2 uv) {\n  vec2 px = uv * uSize;\n  float t = uTime * uSpeed;\n  float line = floor(px.y / uLines);\n  float frame = floor(t * 12.0);\n  float shift = hash(vec2(line, frame)) < uChance ? (hash(vec2(line + 5.0, frame)) - 0.5) * 2.0 * uShift : 0.0;\n  shift += sin(px.y * 0.05 + t * 4.0) * uWave;\n  vec3 c = img((px + vec2(shift, 0.0)) / uSize).rgb;\n  float bar = fract(uv.y * 0.7 + t * 0.25);\n  c *= 1.0 - uBar * 0.6 * smoothstep(0.0, 0.06, bar) * smoothstep(0.14, 0.06, bar);\n  return vec4(uPalOriginal ? c : palSmooth(luma(c)), 1.0);\n}\n', "/app/effects/stained-glass.glsl": '// @name Stained Glass\n// @category Pixel\n// @description Irregular glass cells in the colors of the image, joined by dark lead lines.\n// @palette original\n// @preset name="Crystal" uCell=18 uLead=0.05 palette=ice glow=0.3\n\nuniform float uCell;      // @param label="Cell size" min=6 max=120 step=1 default=28\nuniform float uJitter;    // @param label="Irregularity" min=0 max=1 step=0.01 default=0.85\nuniform float uLead;      // @param label="Lead width" min=0 max=0.3 step=0.005 default=0.08\nuniform vec3 uLeadColor;  // @param label="Lead color" type=color default=#121212\nuniform float uShade;     // @param label="Shading" min=0 max=1 step=0.01 default=0.35\n\nvec2 site(vec2 cell) {\n  return cell + 0.5 + (vec2(hash(cell), hash(cell + 17.3)) - 0.5) * uJitter;\n}\n\nvec4 effect(vec2 uv) {\n  vec2 p = uv * uSize / uCell;\n  vec2 base = floor(p);\n  float d1 = 1e9;\n  float d2 = 1e9;\n  vec2 best = vec2(0.0);\n  for (int j = -1; j <= 1; j++) {\n    for (int i = -1; i <= 1; i++) {\n      vec2 s = site(base + vec2(float(i), float(j)));\n      float d = length(p - s);\n      if (d < d1) { d2 = d1; d1 = d; best = s; }\n      else if (d < d2) { d2 = d; }\n    }\n  }\n  vec3 c = imgCell(best * uCell / uSize, uCell * 0.8).rgb;\n  vec3 col = uPalOriginal ? c : nearestColor(c);\n  col *= 1.0 - uShade * smoothstep(0.0, 0.7, d1);\n  col = mix(col, uLeadColor, cover(d2 - d1, uLead));\n  return vec4(col, 1.0);\n}\n', "/app/effects/vhs.glsl": '// @name VHS Tape\n// @category Glitch\n// @description A worn videotape \u2013 tracking wobble, color bleed, noise and a curved CRT screen.\n// @palette original\n// @finish scanlines=0.35 vignette=0.5\n// @animated\n\nuniform float uWobble;  // @param label="Tracking wobble" min=0 max=8 step=0.1 default=2\nuniform float uBleed;   // @param label="Color bleed" min=0 max=12 step=0.1 default=4\nuniform float uNoise;   // @param label="Tape noise" min=0 max=1 step=0.01 default=0.25\nuniform float uCurve;   // @param label="Screen curve" min=0 max=0.3 step=0.005 default=0.08\n\nvec4 effect(vec2 uv) {\n  vec2 c = uv - 0.5;\n  vec2 cuv = 0.5 + c * (1.0 + uCurve * dot(c, c) * 4.0);\n  if (cuv.x < 0.0 || cuv.x > 1.0 || cuv.y < 0.0 || cuv.y > 1.0) return vec4(0.0, 0.0, 0.0, 1.0);\n  float line = floor(cuv.y * uSize.y);\n  float frame = floor(uTime * 30.0);\n  float wob = (hash(vec2(line, frame)) - 0.5) * uWobble + sin(cuv.y * 40.0 + uTime * 3.0) * uWobble * 0.3;\n  vec2 p = cuv + vec2(wob / uSize.x, 0.0);\n  vec2 b = vec2(uBleed / uSize.x, 0.0);\n  vec3 col = vec3(img(p + b).r, img(p).g, img(p - b).b);\n  col += (hash(vec2(floor(p.x * uSize.x * 0.5), line + frame * 17.0)) - 0.5) * uNoise * 0.5;\n  float roll = fract(uTime * 0.12);\n  col += smoothstep(0.03, 0.0, abs(cuv.y - roll)) * uNoise * hash(vec2(p.x * 300.0, line));\n  vec3 outc = uPalOriginal ? col : palSmooth(clamp(luma(col), 0.0, 1.0));\n  return vec4(clamp(outc, 0.0, 1.0), 1.0);\n}\n', "/app/effects/waveform.glsl": '// @name Waveform\n// @category Lines\n// @description Flowing lines that bend and swell with the light \u2013 glows beautifully.\n// @palette violet\n// @finish glow=0.6 glowSize=16\n// @animated param=uSpeed\n// @preset name="Acid Waves" uCell=6 uFreq=6 uAmp=0.35 uWarp=2.2 palette=acid glow=0.35\n// @preset name="Signal" uCell=5 uFreq=20 uAmp=0.25 uWarp=0.6 uSpeed=0.6 palette=phosphor glow=0.5\n\nuniform float uCell;    // @param label="Line spacing" min=2 max=40 step=0.5 default=7\nuniform float uFreq;    // @param label="Wave density" min=0 max=40 step=0.5 default=12\nuniform float uAmp;     // @param label="Wave height" min=0 max=3 step=0.01 default=0.6\nuniform float uWarp;    // @param label="Image warp" min=0 max=4 step=0.01 default=1.2\nuniform float uAngle;   // @param label="Angle" min=0 max=180 step=1 default=0\nuniform float uSpeed;   // @param label="Speed" min=0 max=4 step=0.01 default=0\nuniform bool uPaper;    // @param label="Ink on paper" default=false\n\nvec4 effect(vec2 uv) {\n  vec2 r = rot(uv * uSize, -uAngle);\n  vec3 c = imgCell(uv, uCell).rgb;\n  float lum = luma(c);\n  float t = inkAmount(lum);\n  float wave = sin(r.x / uSize.x * uFreq * TAU + uTime * uSpeed * 3.0) * uAmp * uCell;\n  float y = r.y + wave + lum * uWarp * uCell;\n  float d = abs(fract(y / uCell) - 0.5);\n  return vec4(ink(t, c), cover(d, 0.5 * t));\n}\n', "/app/web-skills/web-agency/SKILL.md": '---\nname: web-agency\ndescription: >-\n  Website for an agency, studio, consultancy or B2B service firm: a sharp positioning statement,\n  services, case studies with results, process, team and a lead form. Use with web-foundation,\n  web-design-craft and (for client editing) web-onesto.\nlabel: Agency & studio\npages: index:Home, services:Services, work:Work, about:Studio, contact:Contact\nschema: Organization\n---\n\n# Agency & studio website\n\nBuyers skim for three things: *do they get my problem, have they solved it before, can I trust them\nwith my budget?* Lead with positioning, prove with work, close with an easy first step.\n\n## Page map\n\n- **Home** \u2013 positioning headline (specific: who they help and the outcome), sub-line, primary CTA\n  ("Domluvit konzultaci"); 2\u20133 featured case studies with a measurable result each (only real\n  numbers from the brief); services overview; process in 3\u20135 steps; client logos only if provided;\n  final CTA band.\n- **Services** \u2013 each service as a section: the problem, what\'s included, deliverables, typical\n  timeline, starting price only if given; FAQ for objections.\n- **Work** \u2013 case studies as an editable list (image, client, title, challenge, solution, result,\n  tags). Each with an anchor section rather than a separate page unless asked.\n- **Studio** \u2013 story, values as concrete behaviours, team (list: photo, name, role, short line),\n  office photo, careers note if relevant.\n- **Contact** \u2013 lead form (name, company, e-mail, phone optional, service select, budget range,\n  timeline, message, consent) via Web3Forms; direct e-mail/phone; address; response-time promise.\n\n## Content model (Onesto keys)\n\n`home.hero.title`, `home.hero.lead`, `home.hero.cta` (link), `home.cases` (list: `image`, `client`,\n`title`, `result`), `services` (list: `name`, `text`, `deliverables`), `process` (list: `step`,\n`title`, `text`), `work.cases` (list: `image`, `client`, `title`, `text`, `result`), `team` (list:\n`photo`, `name`, `role`), `contact.email`, `contact.phone` (shared).\n\n## Design notes\n\n- Confident typography, clear grid, results as big numbers with labels.\n- Case study cards show outcome first ("+38 % rezervac\xED"), then the client.\n- One accent colour for CTAs throughout; dark gradient buttons that clearly lift off the surface.\n\n## JSON-LD\n\n`Organization` (or `ProfessionalService`): name, logo, url, `sameAs`, `contactPoint`, address,\n`makesOffer` with each service as `Offer` + `Service`.\n\n## Imagery\n\n- hero | 16:9 | Modern studio workspace with a team collaborating around a large table, natural light, refined architectural interior, editorial\n- case-1 | 4:3 | Elegant presentation of a digital product or brand identity on devices and print, soft studio light\n- case-2 | 4:3 | Brand campaign mockup on a city billboard at dusk, cinematic, realistic\n- case-3 | 4:3 | Close-up of design process, sketches and colour swatches on a desk, overhead shot\n- team | 3:2 | Candid team portrait in the studio, relaxed and professional, warm daylight\n', "/app/web-skills/web-band/SKILL.md": '---\nname: web-band\ndescription: >-\n  Website for a band, musician, DJ, producer or performing artist: strong visual identity, music\n  front and centre, upcoming shows, releases, press kit and booking. Use with web-foundation,\n  web-design-craft and (for client editing) web-onesto.\nlabel: Band & artist\npages: index:Home, music:Music, shows:Shows, about:About, contact:Booking\nschema: MusicGroup\n---\n\n# Band & artist website\n\nThe site is the artist\'s stage when they\'re not on one: identity first, then *listen*, *see them\nlive*, *book them*. Fans visit on phones \u2013 mobile is the main canvas.\n\n## Page map\n\n- **Home** \u2013 full-bleed hero (live or press photo, or a looping video if provided) with the name as\n  huge display type; the latest release with listening links (Spotify, Apple Music, Bandcamp,\n  YouTube \u2013 only links from the brief); the next 3 shows; a short bio teaser; social links.\n- **Music** \u2013 releases as an editable list (cover, title, year, type, listening link); an embedded\n  player only when the brief gives an embed URL (Spotify/YouTube `iframe` with `title`,\n  `loading="lazy"`).\n- **Shows** \u2013 upcoming dates as an editable list (date, city, venue, ticket link, sold-out note);\n  past shows collapsed or omitted; a clear empty state ("Dal\u0161\xED koncerty brzy").\n- **About** \u2013 bio (short + long), members (list: photo, name, role), press quotes only if real,\n  downloadable press kit link if provided.\n- **Booking** \u2013 booking contact (name, e-mail, phone), a booking inquiry form (date, city, event\n  type, budget range, message) via Web3Forms, technical rider link if given.\n\n## Content model (Onesto keys)\n\n`home.hero.title`, `home.hero.photo`, `home.release.title`, `home.release.cover`,\n`home.release.link` (link), `shows` (list: `date`, `city`, `venue`, `tickets`), `releases` (list:\n`cover`, `title`, `year`, `link`), `about.short`, `about.body` (rich), `members` (list: `photo`,\n`name`, `role`), `booking.email`, `site.instagram`, `site.spotify` (links, shared).\n\n## Design notes\n\n- Bold identity: oversized type, a distinctive colour pair from the artwork, grain/noise or duotone\n  treatment of photos via CSS when it fits the genre.\n- Dates are design elements: big day numbers, month abbreviations, tabular figures.\n- Marquee lines or rotating type are on-genre here \u2013 keep them pausable and off under reduced motion.\n\n## JSON-LD\n\n`MusicGroup` (or `Person` for a solo artist): name, genre, image, `sameAs` (real profiles), `member`,\nand an `Event`/`MusicEvent` per upcoming show (startDate, location `Place` with address, offers URL).\n\n## Imagery\n\n- hero | 16:9 | Live concert photo from the crowd, dramatic stage lights and haze, silhouette of the band, energetic, high contrast\n- press | 4:5 | Press portrait of the band or artist against a textured wall, moody directional light, confident, editorial\n- release | 1:1 | Abstract album cover artwork, bold graphic shapes and texture, no text, striking colour pair\n- gallery-1 | 3:2 | Backstage candid moment, warm tungsten light, film grain, documentary style\n- gallery-2 | 3:2 | Wide shot of a packed venue from the stage, lights sweeping over the audience\n', "/app/web-skills/web-design-craft/SKILL.md": '---\nname: web-design-craft\ndescription: >-\n  How a hombresai website looks and feels like a studio built it, not an AI template: art direction,\n  typography, layout, colour, imagery and motion rules, plus the style directions the Web studio\n  offers (Editorial, Dark cinematic, Swiss grid, Warm organic, Luxury serif, Bold brutalist,\n  Playful colour, Tech gradient). Use together with web-foundation for every page you design.\n---\n\n# Design craft\n\nThe goal is a site a client shows off: one clear idea, strong typography, real photography, calm\nrhythm, precise details. Decide the art direction first, then build every page from it.\n\n## 1. Art direction first\n\nBefore writing HTML, settle (in your head, briefly) and then apply consistently:\n\n- **The idea** \u2013 one sentence: what should a visitor feel in the first five seconds?\n- **Type pairing** \u2013 a display face with character + a quiet text face (or one variable family).\n- **Colour** \u2013 a dominant base (paper or ink), one accent, one support colour; the client\'s brand\n  colours when the brief gives them. Check contrast.\n- **Grid** \u2013 12 columns on desktop with generous margins (`--pad`), 4\u20136 on mobile.\n- **Signature move** \u2013 one memorable device used with restraint: oversized type crossing the grid,\n  a marquee line, split-screen sections, a sticky image column, numbered sections, a cut-out shape\u2026\n\n## 2. Typography\n\n- A real scale with `clamp()`: hero 56\u2013160 px, h2 36\u201372 px, body 16\u201319 px, small 13\u201314 px.\n- Tight leading for display (0.9\u20131.05), relaxed for text (1.5\u20131.7); measure 45\u201375 characters.\n- Letter-spacing: slightly negative on big display, positive on small caps labels.\n- Use real typographic characters for the site language: \u201E\u010Desk\xE9 uvozovky\u201C, \u201CEnglish quotes\u201D, en\n  dashes for ranges (10\u201318 h), non-breaking spaces after Czech one-letter prepositions (v, k, s, z, o, u, a, i).\n- Hierarchy through size, weight and space \u2013 not through colour noise.\n\n## 3. Layout and rhythm\n\n- Big, confident hero: the brand promise in a few words, one primary call to action, the best image.\n- Vary section layouts: full-bleed image, asymmetric two-column, list with large numerals, quote,\n  grid of cards only where the content really is a set. Never three identical "icon + text" cards\n  in a row as the default.\n- Vertical rhythm from a spacing scale (e.g. `calc(24*var(--u))`, `calc(48*var(--u))`, `calc(120*var(--u))`).\n- Align to the grid; let one element break it on purpose.\n- Every section has a reason and ends by leading somewhere (next section, CTA, page).\n\n## 4. Colour and surfaces\n\n- Gradients are welcome when subtle and purposeful: tonal backgrounds (`linear-gradient` from the\n  base colour to a slightly lighter/darker shade), a soft radial glow behind the hero subject,\n  buttons with a dark gradient so they stand out from the surface. No rainbow gradients unless the\n  style direction asks for colour play.\n- Buttons: clear primary (filled, high contrast, a gentle gradient and shadow), secondary (outlined\n  or ghost). Hover and focus states always; active state presses slightly.\n- Cards and panels separate by fill and shadow rather than hard outlines.\n\n## 5. Imagery\n\n- Use the generated photos in `img/` \u2013 they were made for this site. Crop with `object-fit: cover`\n  and an intentional `object-position`; keep the aspect ratios listed in the brief.\n- Treat images with care: consistent corner radius (or none), consistent grading via a CSS overlay\n  only if it helps legibility, captions where they add meaning.\n- Text on images needs contrast: a gradient scrim (`linear-gradient(to top, rgb(0 0 0 / .6), transparent)`).\n- Icons: a single consistent inline-SVG line set; never emoji as icons.\n\n## 6. Motion\n\n- Subtle and quick: reveals 400\u2013700 ms with `--ease-out`, staggered by 60\u201390 ms; hover 150\u2013250 ms.\n- Motion supports reading order (fade + 12\u201324 px rise), never blocks content, never loops for\n  attention. All of it off under `prefers-reduced-motion`.\n- Optional live effects (a WebGL canvas from hombresai Effects) sit behind content as atmosphere\n  and must never reduce legibility.\n\n## 7. Details that make it professional\n\n- A real favicon (monogram SVG), a styled 404, styled form states (focus, error, success).\n- Consistent link styles (underline offset, hover colour), visible focus rings.\n- Thoughtful empty space; no walls of text; short paragraphs; descriptive link text.\n- Fast: no unused CSS frameworks, images lazy below the fold, fonts limited to the weights used.\n\n## Style directions\n\nUse the one the brief names (combine with the client\'s brand colours):\n\n- **Editorial minimal** \u2013 paper background, black ink, a serif display (e.g. Fraunces, Newsreader)\n  with a clean grotesk, big white space, thin rules used sparingly, magazine-like image crops.\n- **Dark cinematic** \u2013 near-black graded background, warm or cool accent, large photography with\n  scrims, wide letter-spaced labels, slow fades, film-like atmosphere.\n- **Swiss grid** \u2013 strict grid, Helvetica-like grotesk (Inter Tight, Manrope), flush-left text, red\n  or strong single accent, numbers and data as design elements.\n- **Warm organic** \u2013 soft cream and earthy tones, rounded shapes, humanist sans or soft serif,\n  generous photography of materials and people, gentle motion.\n- **Luxury serif** \u2013 deep tones (ink, bottle green, burgundy) with gold-ish accent used sparingly,\n  high-contrast serif, lots of air, small caps labels, slow elegant transitions.\n- **Bold brutalist** \u2013 raw grid, huge condensed type, hard black borders allowed here, saturated\n  flat colour blocks, marquee lines, playful hover states.\n- **Playful colour** \u2013 bright but harmonious palette, chunky rounded type, stickers/shapes, bouncy\n  (but short) micro-interactions.\n- **Tech gradient** \u2013 dark slate base, soft luminous gradients and glows, glassy panels with\n  blur, mono labels, precise UI-like details.\n\n## Avoid\n\nGeneric stock layouts (hero + three cards + testimonials + CTA on every page), centered everything,\nrandom emoji, fake logos of "trusted by" companies, fake testimonials, placeholder avatars, carousels\nthat hide content, light grey text on white, more than two typefaces.\n', "/app/web-skills/web-event/SKILL.md": '---\nname: web-event\ndescription: >-\n  Website for an event, festival, conference, exhibition or workshop series: date and place up\n  front, lineup or speakers, programme, tickets, venue and practical info. Use with web-foundation,\n  web-design-craft and (for client editing) web-onesto.\nlabel: Event & festival\npages: index:Home, program:Programme, tickets:Tickets, venue:Venue & info\nschema: Event\n---\n\n# Event & festival website\n\nUrgency and clarity: *what, when, where, who, how much* in the first screen, then the reasons to come\nand every practical answer before the visitor has to ask.\n\n## Page map\n\n- **Home** \u2013 hero with the event name, dates and city as big type, a key visual, primary CTA\n  ("Koupit vstupenky"); a countdown only when the date is given (JS, accessible fallback text);\n  lineup/speakers highlights; what to expect; partners only if provided; newsletter/notify CTA.\n- **Programme** \u2013 days as tabs or sections, each slot from an editable list (time, title, stage/room,\n  performer/speaker, short text); a printable version.\n- **Tickets** \u2013 ticket types (list: name, price, what\'s included, link), sales phases, discounts,\n  refund policy only if given, the external ticketing link from the brief.\n- **Venue & info** \u2013 address and map link, transport, parking, accessibility, accommodation tips,\n  rules (what to bring), FAQ, contact for press and partners.\n\n## Content model (Onesto keys)\n\n`home.hero.title`, `home.hero.dates`, `home.hero.place`, `home.hero.cta` (link), `home.hero.visual`\n(image), `lineup` (list: `photo`, `name`, `role`, `link`), `program.day1` \u2026 (list: `time`, `title`,\n`stage`, `text`), `tickets` (list: `name`, `price`, `text`, `link`), `venue.body` (rich),\n`faq` (list: `question`, `answer`).\n\n## Design notes\n\n- Poster-like identity: bold display type, a strong key colour pair, the dates as a graphic element.\n- Lineup as a big typographic list or portrait grid; headliners larger.\n- Practical info scannable: icons + short lines, accordions for FAQ.\n\n## JSON-LD\n\n`Event` (or `Festival`, `MusicEvent`, `BusinessEvent`): name, startDate, endDate, eventStatus,\neventAttendanceMode, location (`Place` + `PostalAddress`), image, description, `offers` (price,\npriceCurrency, url, availability), `performer`, `organizer`.\n\n## Imagery\n\n- hero | 16:9 | Euphoric festival crowd at dusk with hands in the air, stage lights and confetti, wide angle, vibrant\n- venue | 3:2 | The event venue exterior or main hall, architectural photography, golden hour\n- lineup-1 | 1:1 | Portrait of a performer or speaker on stage under a spotlight, dark background, dramatic\n- lineup-2 | 1:1 | Second performer portrait, colourful rim light, energetic expression\n- poster | 4:5 | Abstract poster key visual for the event, bold geometric shapes and gradients, no text\n', "/app/web-skills/web-foundation/SKILL.md": '---\nname: web-foundation\ndescription: >-\n  The base every professional hombresai website follows: a hand-coded static multi-page site (no\n  framework, no build step), one token-driven css/style.css, vanilla js/main.js, full SEO and\n  accessibility, a Web3Forms inquiry form and the deploy files for Cloudflare Pages. Use whenever\n  building or extending a client website, landing page or microsite \u2013 pair it with web-design-craft,\n  a site-type skill (web-restaurant, web-band, \u2026) and web-onesto when the client edits the content.\n---\n\n# Website foundation\n\nA site is a small set of real pages, hand-written HTML/CSS/JS that loads fast, reads well, ranks and\nworks for everyone. It is bespoke, never a template. Follow these rules exactly.\n\n## Golden rules\n\n- **No framework, no build step.** One `.html` file per page, one `css/style.css`, vanilla\n  `js/main.js`. No React/Vue/Tailwind/Bootstrap, no jQuery, no npm dependencies for the site itself.\n- **Lean page set, no dead links.** Build only the pages the brief asks for, plus the legal and\n  utility pages below. Every `href` points at a real page, a real `#anchor` or an external profile\n  the client actually gave. No `href="#"`, no invented social accounts, no filler nav items.\n- **Real content only.** Use the facts from the brief. Never invent addresses, prices, phone numbers,\n  people, reviews, awards or statistics. When a fact is missing, write a clearly marked placeholder in\n  square brackets \u2013 `[telefon]`, `[otev\xEDrac\xED doba]` \u2013 so nobody mistakes it for real data.\n- **Write in the site\'s language** (from the brief), natural and specific \u2013 no lorem ipsum, no\n  generic marketing filler ("We are passionate about\u2026").\n- **Accessibility and SEO are not optional** \u2013 every page gets the full head and the a11y basics.\n\n## File layout\n\n```\nindex.html  <page>.html \u2026           one file per page, file names in the site\'s language\n404.html                             friendly, on-brand, links home\n<inquiry>.html + <thanks>.html       cs: poptavka.html + odeslano.html \xB7 en: contact.html + thank-you.html\n<privacy>.html                       cs: ochrana-osobnich-udaju.html \xB7 en: privacy.html (GDPR, for the form)\ncss/style.css                        the only stylesheet, token-driven\njs/main.js                           shared behaviour (+ small per-page files only when needed)\nimg/                                 images \u2013 hombresai delivers them as optimized .webp\nfavicon.svg  site.webmanifest  robots.txt  sitemap.xml  _headers\n```\n\nKeep the inquiry page only when the site has a form; a one-page site may put the form in a section\nof `index.html` and still needs the thanks page.\n\n## URLs\n\n- Assets: **relative** paths \u2013 `css/style.css`, `js/main.js`, `img/hero.webp`.\n- Page links: **clean and relative**, without `.html` \u2013 `menu`, `kontakt`, `o-nas#tym`; home is `/`.\n  Cloudflare Pages serves `menu.html` at `/menu`; the hombresai preview does the same.\n- Canonical, `og:url`, sitemap and JSON-LD use absolute URLs on the site\'s domain (from the brief;\n  if there is none yet use `https://example.com` and keep it consistent \u2013 hombresai replaces it).\n\n## CSS: the token system\n\n```css\n:root{\n  --ink:#0b0b0b; --paper:#f3efe6; --line:1px;\n  --a:#ff15b2; --b:#00bf0d; --on-a:#000; --on-b:#000;      /* the page colour pair */\n  --u:clamp(.6px,.069444vw,1.25px);                          /* fluid unit: calc(N*var(--u)) */\n  --pad:clamp(16px,2.4vw,44px); --gap:clamp(12px,1.4vw,24px);\n  --ease:cubic-bezier(.65,0,.35,1); --ease-out:cubic-bezier(.16,1,.3,1);\n  --font:"Urbanist",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;\n}\n[data-pair="night"]{--a:#3700ff;--b:#c57b00;--on-a:#fff;--on-b:#000}\n::selection{background:var(--b);color:var(--on-b)}\n:focus-visible{outline:3px solid var(--b);outline-offset:3px}\n```\n\n- Size type and space with `calc(N * var(--u))` and `clamp()`; spacing on `--pad`/`--gap`.\n- Colours only through tokens \u2013 no hex literals scattered in rules. One `data-pair` per page or\n  section (`<html data-pair="\u2026">`), mirrored in sections with `.on-dark` / `.on-paper`.\n- Mobile first, fluid; check 360 px, 768 px, 1280 px and 1920 px widths. No horizontal scroll.\n- Fonts: one or two families via Google Fonts `<link>` with `preconnect`, `display=swap`.\n- Respect `prefers-reduced-motion: reduce` \u2013 no parallax, no auto-playing motion then.\n\n## The `<head>` of every page\n\n1. `<html lang="cs">` (the site language) `data-pair="\u2026"`, `<meta charset="utf-8">`,\n   `<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">`.\n2. An inline intro script first in `<head>`: add a `js` class to `<html>`, read\n   `prefers-reduced-motion`, add `is-entering`, and a ~3 s failsafe that removes it if `main.js`\n   never runs \u2013 so the page never stays hidden.\n3. A unique `<title>` (\u2264 60 chars, brand last) and `<meta name="description">` (\u2264 155 chars).\n4. `<link rel="canonical">`, `<meta name="theme-color">`.\n5. Open Graph: `og:type`, `og:site_name`, `og:title`, `og:description`, `og:image` (absolute, the\n   hero image), `og:url`, `og:locale`; `twitter:card` = `summary_large_image`.\n6. `favicon.svg` (a simple monogram), `site.webmanifest`.\n7. JSON-LD `<script type="application/ld+json">` with a `@graph`: `WebSite` + the entity type the\n   site-type skill names (Restaurant, MusicGroup, LocalBusiness, Organization, Event, Person \u2026),\n   filled only with real facts.\n8. `<link rel="stylesheet" href="css/style.css">`, scripts with `defer`.\n\n## Body basics\n\n- First element: a skip link `<a class="skip" href="#obsah">P\u0159esko\u010Dit na obsah</a>` (in the site\n  language), visible on focus; `<main id="obsah">`.\n- Landmarks: `<header>` with the logo (text or inline SVG) and `<nav aria-label="\u2026">`, `<main>`,\n  `<footer>`. One `<h1>` per page, headings in order.\n- Mobile navigation: a real `<button aria-expanded aria-controls>`; it works with the keyboard, closes\n  on Escape and on link click, and locks scrolling while open.\n- Images: `<img>` with meaningful `alt` (empty `alt=""` only for pure decoration), `width` and\n  `height` attributes, `loading="lazy"` below the fold, `decoding="async"`; the hero image is eager\n  with `fetchpriority="high"`.\n- Contrast at least 4.5:1 for text, 3:1 for large text and UI. Tap targets \u2265 44 px.\n- Footer: contact facts from the brief, the legal page link, \xA9 year, nothing invented.\n\n## JS conventions\n\n- `js/main.js`: guard every feature (`if (!el) return`), no globals except one ready flag that\n  removes `is-entering`. Small, readable functions.\n- Motion: `IntersectionObserver` reveals, `requestAnimationFrame` for scroll effects; everything off\n  under reduced motion. Smooth scrolling (e.g. Lenis from a CDN) is optional \u2013 never required for\n  the page to work.\n- No tracking scripts, no cookie banners unless the brief asks for analytics.\n\n## Forms (inquiry \u2192 thanks)\n\n```html\n<form data-form action="https://api.web3forms.com/submit" method="POST" novalidate>\n  <input type="hidden" name="access_key" value="[WEB3FORMS_ACCESS_KEY]">\n  <input type="hidden" name="redirect" value="https://example.com/odeslano">\n  <input type="checkbox" name="botcheck" hidden tabindex="-1" autocomplete="off">\n  \u2026labelled fields, a GDPR consent checkbox linking the privacy page\u2026\n</form>\n```\n\n- Real `<label for>` on every field, `autocomplete` attributes, inline validation messages with\n  `aria-live`; submit with `fetch` and go to the thanks page, the plain POST works without JS.\n- Use the access key from the brief; otherwise keep the `[WEB3FORMS_ACCESS_KEY]` placeholder.\n\n## SEO & deploy files\n\n- `sitemap.xml` with every real page (clean URLs), `robots.txt` pointing at it.\n- `site.webmanifest` (name, short_name, theme/background colour, the svg icon).\n- `_headers` for Cloudflare Pages: `X-Content-Type-Options: nosniff`, `Referrer-Policy:\n  strict-origin-when-cross-origin`, `X-Frame-Options: SAMEORIGIN`, `Permissions-Policy` (camera,\n  microphone, geolocation off), and a CSP that allows exactly what the pages use: `\'self\'`, inline\n  styles/scripts used by the intro script, Google Fonts, `https://api.web3forms.com` in\n  `connect-src` and `form-action`, embeds (YouTube, Spotify, Maps) in `frame-src`, and the Onesto app\n  origin in `script-src`/`connect-src`/`img-src` when the site is Onesto-editable.\n\n## Working inside hombresai\n\n- Work only inside the site folder. Keep `img/` files hombresai generated; reference them by their\n  real file names and keep their aspect ratios (the brief lists them).\n- When changing an existing site, edit the files in place \u2013 keep everything that is not part of the\n  request, keep `data-edit` keys stable (clients\' saved content hangs on them).\n- Finish with a short summary of what you built or changed \u2013 no code in the summary.\n\n## Checklist before finishing\n\n- [ ] Only real pages; every internal link and asset resolves (clean URLs, relative paths).\n- [ ] Every page: full head (title, description, canonical, OG, JSON-LD, favicon, manifest).\n- [ ] Tokens everywhere, responsive from 360 px, reduced motion honoured.\n- [ ] Skip link, landmarks, one h1, alt texts, labelled form fields, visible focus.\n- [ ] No invented facts \u2013 missing ones are `[placeholders]`.\n- [ ] 404, privacy and thanks pages; sitemap.xml, robots.txt, site.webmanifest, _headers.\n', "/app/web-skills/web-local/SKILL.md": '---\nname: web-local\ndescription: >-\n  Website for a local service business \u2013 salon, barber, clinic, physio, fitness studio, tradesman,\n  workshop, photo studio, kindergarten: services with prices, trust, area served, easy booking and\n  strong local SEO. Use with web-foundation, web-design-craft and (for client editing) web-onesto.\nlabel: Local services\npages: index:Home, services:Services & prices, about:About us, contact:Contact & booking\nschema: LocalBusiness\n---\n\n# Local services website\n\nMost visitors arrive from a map or a search on their phone, ready to act. Make calling, booking and\nfinding the place effortless, and build trust with real people and clear prices.\n\n## Page map\n\n- **Home** \u2013 hero with what they do + where ("Fyzioterapie v Brn\u011B \u2013 \u017Dabov\u0159esky"), primary CTA\n  (call or book) and secondary (services); trust strip (years, certifications, real review rating\n  only if given); top services with prices "od"; why us (3\u20134 concrete reasons); team teaser; area\n  served; contact block with hours.\n- **Services & prices** \u2013 categories with editable lists (service, short text, duration, price);\n  booking CTA after each category; notes (cancellation policy, vouchers) if given.\n- **About us** \u2013 the owner/team with photos and qualifications, the space, values, story.\n- **Contact & booking** \u2013 click-to-call phone, e-mail, address with map link, hours, the booking\n  system link from the brief or a booking inquiry form (service, preferred date/time, name, phone),\n  parking/transport, company details (I\u010CO).\n\n## Content model (Onesto keys)\n\n`home.hero.title`, `home.hero.lead`, `home.hero.photo`, `home.hero.cta` (link), `home.reasons`\n(list: `title`, `text`), `services.<category>` (list: `name`, `text`, `duration`, `price`), `team`\n(list: `photo`, `name`, `role`, `text`), `info.phone`, `info.email`, `info.address`, `info.hours`\n(rich) \u2013 the info keys shared across pages.\n\n## Design notes\n\n- Calm, trustworthy, friendly; large tap targets; sticky call/book bar on mobile.\n- Prices aligned in a clean table/list with tabular figures.\n- Real faces build trust \u2013 team photos large and warm.\n\n## JSON-LD\n\nThe most specific `LocalBusiness` subtype (HairSalon, BeautySalon, Physiotherapist, Dentist,\nHealthClub, Electrician, Plumber, AutoRepair\u2026): name, image, address, telephone, url,\n`openingHoursSpecification`, `priceRange`, `areaServed`, `geo` only with real coordinates,\n`hasOfferCatalog` for services.\n\n## Imagery\n\n- hero | 16:9 | Bright, welcoming interior of the business with a professional serving a happy client, natural light, authentic\n- service-1 | 4:3 | Close-up of skilled hands performing the main service, precise and clean, soft light\n- service-2 | 4:3 | Second service in progress, client relaxed, calm professional atmosphere\n- service-3 | 4:3 | Details of tools and products neatly arranged, premium and hygienic look\n- team | 3:2 | Friendly team portrait in front of the business, smiling, approachable, daylight\n', "/app/web-skills/web-onesto/SKILL.md": '---\nname: web-onesto\ndescription: >-\n  Makes a hombresai website editable from the Onesto editor (onestoapp): the connect script, the\n  data-edit attributes, field types, key naming, limits and what to mark. Use whenever the client\n  will edit texts, images, links, galleries or lists themselves ("napojit na Onesto", "a\u0165 si to\n  klient uprav\xED", "editable content", "CMS").\n---\n\n# Onesto-editable website\n\nOnesto lets the client change their own texts, pictures, links, galleries and repeated lists. The site\nstays a normal static site \u2013 Onesto only reads saved values into marked elements at runtime. Your job:\n**mark what may change, ship real default content, keep keys stable.** hombresai adds the connect\nscript and exports the page schemas itself \u2013 do not invent keys for it.\n\nSource of truth: onestoapp `public/onesto.js` and `src/lib/onesto-schema.ts`.\n\n## The connect script\n\nhombresai inserts it before `</body>` on every page when the site is connected:\n\n```html\n<script src="https://<ONESTO-APP-ORIGIN>/onesto.js" data-site="<WEBSITE-PUBLIC-KEY>" defer><\/script>\n```\n\nIf you write pages by hand, keep that line exactly once per page. Without a valid key the page just\nshows its own HTML.\n\n## Attributes\n\n| Attribute | Meaning |\n| --- | --- |\n| `data-edit="<key>"` | the element is editable \u2013 its **text** by default |\n| `data-edit-type="rich\\|image\\|link\\|gallery\\|list"` | a non-text field |\n| `data-edit-label="Nadpis \xFAvodu"` | the name the client sees in the editor \u2013 always add it, in the site language |\n| `<meta name="onesto-page" content="Hlavn\xED str\xE1nka">` | the page\'s name in the editor |\n\n### Field types\n\n- **text** \u2013 `<h1 data-edit="hero.title" data-edit-label="Hlavn\xED nadpis">V\xFDchoz\xED nadpis</h1>`\n  Put `data-edit` on the element whose whole text changes \u2013 not on a parent with mixed markup.\n- **rich** \u2013 formatted text, allowed tags only `p br strong b em i u s ul ol li h2 h3 h4 blockquote a`:\n  `<div data-edit="about.body" data-edit-type="rich" data-edit-label="O n\xE1s \u2013 text"><p>\u2026</p></div>`\n- **image** \u2013 on the `<img>` itself (or an element containing exactly one img):\n  `<img data-edit="hero.photo" data-edit-type="image" data-edit-label="\xDAvodn\xED fotka" src="img/hero.webp" alt="\u2026" width="1600" height="900">`\n  A `<picture>`\'s `<source>`s are dropped when the client swaps the image \u2013 prefer a plain `<img>`.\n- **link** \u2013 an `<a>`; its href and its text. Use a root-relative or absolute href so the editor\n  accepts it: `<a data-edit="hero.cta" data-edit-type="link" data-edit-label="Tla\u010D\xEDtko v \xFAvodu" href="/kontakt"><span>Rezervovat st\u016Fl</span></a>`\n  (the innermost single child holds the text).\n- **gallery** \u2013 a container whose **first child is the pattern** repeated per image:\n  ```html\n  <div class="gallery" data-edit="gallery.home" data-edit-type="gallery" data-edit-label="Galerie">\n    <figure data-edit-item><img src="img/gallery-1.webp" alt="\u2026" width="1200" height="800" loading="lazy"></figure>\n    <figure data-edit-item><img src="img/gallery-2.webp" alt="\u2026" width="1200" height="800" loading="lazy"></figure>\n  </div>\n  ```\n- **list** \u2013 repeated items (menu dishes, concerts, services, team, news). First child is the\n  pattern; mark each editable part with `data-edit-field="<name>"` (+ `data-edit-type`; parts may be\n  text, rich, image, link or **date**). `<img>`\u2192image, `<a>`\u2192link, `<time>`\u2192date are inferred.\n  ```html\n  <ul class="shows" data-edit="shows" data-edit-type="list" data-edit-label="Koncerty">\n    <li data-edit-item>\n      <time data-edit-field="date" data-edit-type="date" datetime="2026-03-14">14. b\u0159ezna 2026</time>\n      <h3 data-edit-field="city">Praha</h3>\n      <p data-edit-field="venue">Lucerna Music Bar</p>\n      <a data-edit-field="tickets" href="https://\u2026">Vstupenky</a>\n    </li>\n  </ul>\n  ```\n  Every item in a list must have the same parts as the first one. Styling must not depend on the\n  number of items (the client adds and removes them).\n\n## Keys, names, limits\n\n- Keys (`data-edit`): `^[a-z0-9][a-z0-9_.-]{0,79}$` \u2013 lowercase ASCII, digits, `.`, `_`, `-`.\n  Dotted by page/section: `home.hero.title`, `menu.list`, `footer.phone`.\n- **A key is shared by all pages** \u2013 the same key on two pages is ONE value. Reuse it on purpose for\n  things that are the same everywhere (`footer.phone`, `footer.address`, `site.instagram`), make it\n  unique everywhere else (prefix with the page).\n- Field names (`data-edit-field`): `^[a-z0-9][a-z0-9_-]{0,39}$`, at most 12 per list item.\n- Limits: 60 pages \xB7 200 fields per page \xB7 text \u2264 2 000 chars \xB7 rich \u2264 20 000 \xB7 label \u2264 80 \xB7\n  alt \u2264 200 \xB7 URL \u2264 500 \xB7 gallery \u2264 120 images \xB7 list \u2264 100 items \xB7 image \u2264 15 MB.\n- Never nest one `data-edit` inside another (except parts inside a list item, which use\n  `data-edit-field`).\n\n## What to mark\n\nMark content the client will realistically change: hero texts and photo, intro and about texts,\nservice/menu/show/team/news lists, galleries, contact facts (phone, e-mail, address, hours), the\nmain call-to-action links, social links.\n\nDo not mark: navigation structure, legal texts, form markup, prices tied to logic, structured data\n(JSON-LD), anything inside `<head>`, decorative elements.\n\n## Defaults and behaviour\n\n- The HTML content is the default and the editor\'s starting value \u2013 always write the real, final\n  content, never "Lorem ipsum" or "Text here".\n- Marked elements are hidden up to 1.5 s until values load: avoid marking huge above-the-fold\n  blocks you could split; keep layout stable (set image `width`/`height`).\n- Scripts that read marked content (sliders, counters) should re-run on the `onesto:applied` event.\n\n## Checklist\n\n- [ ] Every client-changeable text, image, link, list and gallery has `data-edit` + type + label.\n- [ ] Keys valid, unique unless intentionally shared, no nesting.\n- [ ] Lists: identical parts in every item, `data-edit-field` names valid, layout works for 1\u2013100 items.\n- [ ] Real default content everywhere; image `alt` texts written.\n- [ ] `<meta name="onesto-page">` with a human page name on each page.\n', "/app/web-skills/web-personal/SKILL.md": '---\nname: web-personal\ndescription: >-\n  Personal website for a freelancer, consultant, speaker, coach, author or job seeker: a clear\n  personal positioning, proof of work, an about story and simple contact. Use with web-foundation,\n  web-design-craft and (for client editing) web-onesto.\nlabel: Personal & CV\npages: index:Home, about:About, projects:Projects, contact:Contact\nschema: Person\n---\n\n# Personal website\n\nA person, not a company: warm, specific and memorable. The visitor should know in one sentence what\nthis person does, for whom, and how to reach them.\n\n## Page map\n\n- **Home** \u2013 portrait + one-sentence positioning in large type ("Pom\xE1h\xE1m kav\xE1rn\xE1m zdvojn\xE1sobit\n  online objedn\xE1vky"); 3 highlights (services, selected projects or talks); a short testimonial only\n  if real; contact CTA.\n- **About** \u2013 story in first person, values, experience as a timeline list (year, role, place),\n  skills, education, a downloadable CV link if provided.\n- **Projects** \u2013 projects/talks/publications as an editable list (image, title, year, text, link).\n- **Contact** \u2013 e-mail and booking link (Calendly etc. from the brief), short contact form, social\n  profiles from the brief.\n\n## Content model (Onesto keys)\n\n`home.hero.title`, `home.hero.lead`, `home.hero.photo`, `home.highlights` (list: `title`, `text`,\n`link`), `about.body` (rich), `about.timeline` (list: `year`, `role`, `place`), `projects` (list:\n`image`, `title`, `year`, `text`, `link`), `contact.email`, `site.linkedin` (link).\n\n## Design notes\n\n- Personality through typography and one signature colour; a friendly, direct tone of voice.\n- The portrait is important \u2013 large, well cropped, with breathing room.\n- Keep it short: fewer, better sections.\n\n## JSON-LD\n\n`Person`: name, jobTitle, image, url, `sameAs` (real profiles), `knowsAbout`, `worksFor` if given;\n`ProfilePage` for the about page.\n\n## Imagery\n\n- portrait | 4:5 | Professional yet warm portrait of the person, soft natural light, neutral background, genuine smile, editorial headshot\n- hero | 16:9 | The person at work in a beautiful workspace, candid, natural light, shallow depth of field\n- project-1 | 4:3 | A finished project presented elegantly, clean composition, soft shadows\n- project-2 | 4:3 | Speaking on a stage or leading a workshop, engaged audience, warm light\n', "/app/web-skills/web-portfolio/SKILL.md": "---\nname: web-portfolio\ndescription: >-\n  Portfolio website for a photographer, designer, architect, illustrator, filmmaker or creative\n  studio of one: the work is the hero, with curated projects, a confident about page and an easy\n  way to commission. Use with web-foundation, web-design-craft and (for client editing) web-onesto.\nlabel: Portfolio\npages: index:Home, work:Work, about:About, contact:Contact\nschema: Person\n---\n\n# Portfolio website\n\nCurated, quiet, confident. The interface steps back so the work can speak; every detail (crop,\nspacing, caption) shows the same care as the work itself.\n\n## Page map\n\n- **Home** \u2013 a short statement (who + what + for whom) in large type, then a curated selection of\n  3\u20136 projects as large images with title and discipline; a client list only if real; contact CTA.\n- **Work** \u2013 all projects as an editable list or grid (cover image, title, year, discipline, short\n  text). Optional filter by discipline only with \u2265 8 projects. Each project may open a dedicated\n  section on the same page (anchor) with more images \u2013 avoid separate pages unless the brief asks.\n- **About** \u2013 portrait, bio in first person, approach, services, selected clients/awards/exhibitions\n  only when given, CV-style list.\n- **Contact** \u2013 e-mail first (big, clickable), availability note, a short commission form\n  (name, e-mail, project type, budget range, timing, message), social profiles from the brief.\n\n## Content model (Onesto keys)\n\n`home.statement`, `home.featured` (list: `image`, `title`, `discipline`, `year`), `work.projects`\n(list: `image`, `title`, `year`, `discipline`, `text`), `about.photo`, `about.body` (rich),\n`about.services` (list: `name`, `text`), `contact.email`, `contact.availability`.\n\n## Design notes\n\n- Grids that respect image proportions (masonry via CSS columns or an asymmetric grid); no forced\n  square crops of landscape work.\n- Captions small and precise; numbers for project order give an editorial feel.\n- Hover reveals (title, year) must also be visible on touch devices.\n- Lightbox only if built accessibly (focus trap, Escape, arrow keys, alt text) \u2013 otherwise link to\n  the full image.\n\n## JSON-LD\n\n`Person` (or `Organization` for a studio): name, jobTitle, image, `sameAs`, `address` (city only if\ngiven); `CreativeWork` items for featured projects are optional.\n\n## Imagery\n\n- hero | 16:9 | Signature portfolio piece shown large, refined composition, gallery-quality lighting, minimal background\n- work-1 | 4:5 | Portfolio project image, strong concept, clean editorial composition, consistent colour grading\n- work-2 | 4:5 | Second portfolio project, different subject, same refined visual language\n- work-3 | 4:5 | Third portfolio project, detail shot showing craft and texture\n- about | 4:5 | Environmental portrait of the creative in their studio, natural window light, calm and confident\n", "/app/web-skills/web-product/SKILL.md": '---\nname: web-product\ndescription: >-\n  Launch website for a product, app or SaaS: a conversion-focused landing page (problem, product,\n  benefits, how it works, proof, pricing, FAQ, call to action) plus pricing and contact. Use with\n  web-foundation, web-design-craft and (for client editing) web-onesto.\nlabel: Product launch\npages: index:Home, pricing:Pricing, contact:Contact\nschema: Product\n---\n\n# Product launch website\n\nOne job: turn a curious visitor into a sign-up, pre-order or demo request. Every section answers the\nnext objection and ends with the same primary call to action.\n\n## Page map\n\n- **Home (long landing page)** \u2013 hero: outcome-driven headline, one sub-line, primary CTA + secondary\n  ("Jak to funguje"), product visual; the problem in the customer\'s words; 3\u20136 benefits (benefit\n  first, feature second); "How it works" in 3 steps; product screenshots/renders; social proof only\n  if real (quotes, numbers, logos); pricing teaser; FAQ (6\u20138 real objections, `<details>`\n  accordions); final CTA band; footer.\n- **Pricing** \u2013 plans as cards (name, price, billing period, who it\'s for, features, CTA), the\n  recommended plan highlighted, monthly/yearly toggle only if both prices are given, FAQ on billing,\n  VAT note for the Czech market ("ceny bez DPH" / "v\u010Detn\u011B DPH" as given).\n- **Contact** \u2013 demo/inquiry form via Web3Forms, support e-mail, company details (I\u010CO/DI\u010C if given).\n\n## Content model (Onesto keys)\n\n`home.hero.title`, `home.hero.lead`, `home.hero.cta` (link), `home.hero.visual` (image),\n`home.benefits` (list: `title`, `text`), `home.steps` (list: `title`, `text`), `home.faq` (list:\n`question`, `answer` rich), `pricing.plans` (list: `name`, `price`, `period`, `text`, `cta`),\n`contact.email`.\n\n## Design notes\n\n- Clear visual hierarchy, one primary CTA colour used nowhere else.\n- Product visuals in device frames or floating cards with soft shadows and a subtle gradient glow.\n- Sticky header CTA after scrolling past the hero; FAQ accordions keyboard-accessible.\n\n## JSON-LD\n\n`Product` or `SoftwareApplication` (name, description, image, `offers` with real prices and\n`priceCurrency`), `Organization`, and `FAQPage` for the FAQ.\n\n## Imagery\n\n- hero | 16:9 | Sleek product hero render floating in a soft gradient space, studio lighting, premium, minimal, no text\n- feature-1 | 4:3 | Person using the product in a bright modern setting, natural candid moment, lifestyle photography\n- feature-2 | 4:3 | Close-up detail of the product interface or material, crisp macro, soft reflections\n- feature-3 | 4:3 | Team or customer achieving the outcome the product enables, optimistic, natural light\n', "/app/web-skills/web-restaurant/SKILL.md": '---\nname: web-restaurant\ndescription: >-\n  Website for a restaurant, caf\xE9, bistro, bar, wine bar or bakery: appetite-first photography, a\n  readable menu, opening hours, location and reservations. Use with web-foundation, web-design-craft\n  and (for client editing) web-onesto.\nlabel: Restaurant & caf\xE9\npages: index:Home, menu:Menu, about:Story, contact:Visit & book\nschema: Restaurant\n---\n\n# Restaurant & caf\xE9 website\n\nVisitors come with three questions: *Is it open? What\'s on the menu? How do I book or get there?*\nAnswer all three from the homepage within one scroll, then seduce with food and atmosphere.\n\n## Page map\n\n- **Home** \u2013 hero with the place\'s character (atmosphere photo, name, one line of promise, buttons\n  "Rezervovat" + "Menu"); today\'s hours and address as a compact strip right under the hero;\n  signature dishes (3\u20134 with short appetising descriptions); the story teaser; gallery; reviews only\n  if the brief provides real quotes; map/visit block.\n- **Menu** \u2013 sections (Starters, Mains, Desserts, Drinks\u2026 in the site language) as editable lists:\n  dish name, short description, price, allergen numbers/dietary tags (V, VG, GF) when given.\n  Prices with the right currency format (`245 K\u010D`). A note on allergens. Printable (`@media print`).\n- **Story** \u2013 the people, the cooking philosophy, sourcing, the space; team photo.\n- **Visit & book** \u2013 address with a Google Maps link (and an embed only if asked), hours table,\n  phone (`tel:`), e-mail (`mailto:`), parking/transport notes, reservation: the booking link from the\n  brief or a reservation inquiry form (date, time, guests, name, phone, note) via Web3Forms.\n\n## Content model (Onesto keys)\n\n`home.hero.title`, `home.hero.lead`, `home.hero.photo`, `home.hero.cta` (link), `info.hours`\n(rich, shared), `info.address`, `info.phone`, `info.email` (shared across pages), `home.signature`\n(list: `name`, `text`, `photo`, `price`), `menu.<section>` (list: `name`, `text`, `price`, `tags`),\n`about.body` (rich), `about.photo`, `gallery.home` (gallery).\n\n## Design notes\n\n- Food photography is the hero \u2013 large, warm, close crops; generous whitespace around the menu.\n- Menu typography: dish name strong, description lighter, price aligned right with tabular figures\n  and a dotted leader or clean gap; no tiny grey text.\n- Sticky "Rezervovat" button on mobile.\n\n## JSON-LD\n\n`Restaurant` (or `CafeOrCoffeeShop`, `BarOrPub`, `Bakery`): name, image, address\n(`PostalAddress`), telephone, `openingHoursSpecification`, `servesCuisine`, `priceRange`,\n`acceptsReservations`, `menu` (URL of the menu page), `geo` only with real coordinates.\n\n## Imagery\n\n- hero | 16:9 | Atmospheric interior of the restaurant at golden hour, set tables, warm practical lights, inviting mood, editorial food-magazine photography\n- dish-1 | 4:5 | Signature dish plated beautifully on a ceramic plate, top-down three-quarter angle, natural window light, appetising detail\n- dish-2 | 4:5 | Second signature dish close-up, shallow depth of field, steam or fresh herbs, rich textures, warm tones\n- dish-3 | 4:5 | Dessert or drink close-up on a wooden table, soft side light, inviting and elegant\n- team | 3:2 | The chef and team working in the open kitchen, candid motion, warm light, documentary style\n', "/app/site-kit/fx-live.js": `/* hombresai live effect \u2013 renders the effect from js/fx-effect.js over the images marked with
+   <canvas class="fx-live" data-fx-image="img/hero.webp">. Needs js/fx-engine.js (the hombresai Effects
+   engine, WebGL2) and js/fx-effect.js loaded first. Without WebGL2 nothing happens and the photo stays. */
+(() => {
+  'use strict';
+  const cfg = window.HOMBRESAI_FX;
+  if (!cfg || typeof FxEngine !== 'function' || typeof fxParseEffect !== 'function') return;
+  const canvases = Array.from(document.querySelectorAll('canvas.fx-live'));
+  if (!canvases.length) return;
+
+  const reduceMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const MAX_SIDE = 1600; // px of the rendered frame \u2013 plenty for a hero, cheap enough for phones
+  const effect = fxParseEffect(cfg.source || '', { id: cfg.id, name: cfg.name });
+  const look = cfg.look && typeof cfg.look === 'object' ? cfg.look : {};
+  const saved = cfg.params && typeof cfg.params === 'object' ? cfg.params : {};
+
+  const params = {};
+  for (const p of effect.params) {
+    params[p.name] = saved[p.name] != null && typeof fxCoerce === 'function' ? fxCoerce(p, saved[p.name]) : p.default;
+    if (p.type === 'charset') {
+      const text = saved[p.name + 'Text'];
+      params[p.name + 'Text'] = typeof text === 'string' && text.trim() ? text : (cfg.text || 'HOMBRESAI');
+    }
+  }
+  const adjust = Object.assign({}, FX_ADJUST_DEFAULTS, look.adjust || {});
+  const finish = Object.assign({}, FX_FINISH_DEFAULTS, fxFinishFrom(effect.finish || {}), look.finish || {});
+
+  // Does the effect move? Same rule as the Effects studio: @animated, optionally switched by a parameter.
+  function moves() {
+    const a = effect.animated;
+    if (!a) return false;
+    if (!a.param) return true;
+    const v = params[a.param];
+    return typeof v === 'boolean' ? v : Number(v) !== 0;
+  }
+
+  const luma = hex => {
+    const n = parseInt(hex.slice(1), 16);
+    return 0.2126 * (n >> 16) + 0.7152 * ((n >> 8) & 255) + 0.0722 * (n & 255);
+  };
+
+  // "From your image": the main colours of the photo (k-means on a tiny copy), darkest first.
+  function autoPalette(el, count) {
+    const k = Math.max(2, Math.min(16, Math.round(count) || 6));
+    try {
+      const c = document.createElement('canvas');
+      c.width = 48;
+      c.height = 48;
+      const ctx = c.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(el, 0, 0, 48, 48);
+      const d = ctx.getImageData(0, 0, 48, 48).data;
+      const pts = [];
+      for (let i = 0; i < d.length; i += 4) pts.push([d[i], d[i + 1], d[i + 2]]);
+      const d2 = (a, b) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2;
+      const centers = [pts.reduce((a, b) => (a[0] + a[1] + a[2] <= b[0] + b[1] + b[2] ? a : b)).slice()];
+      const near = pts.map(p => d2(p, centers[0]));
+      while (centers.length < k) {
+        let best = 0;
+        for (let i = 1; i < pts.length; i++) if (near[i] > near[best]) best = i;
+        if (!near[best]) break;
+        centers.push(pts[best].slice());
+        for (let i = 0; i < pts.length; i++) near[i] = Math.min(near[i], d2(pts[i], pts[best]));
+      }
+      for (let iter = 0; iter < 8; iter++) {
+        const sums = centers.map(() => [0, 0, 0, 0]);
+        for (const p of pts) {
+          let bi = 0;
+          for (let j = 1; j < centers.length; j++) if (d2(p, centers[j]) < d2(p, centers[bi])) bi = j;
+          const s = sums[bi];
+          s[0] += p[0]; s[1] += p[1]; s[2] += p[2]; s[3]++;
+        }
+        sums.forEach((s, j) => { if (s[3]) centers[j] = [s[0] / s[3], s[1] / s[3], s[2] / s[3]]; });
+      }
+      const hex = c3 => '#' + c3.map(v => Math.round(v).toString(16).padStart(2, '0')).join('');
+      const colors = centers.map(hex).sort((a, b) => luma(a) - luma(b));
+      while (colors.length < 2) colors.push(colors[0] === '#ffffff' ? '#000000' : '#ffffff');
+      return colors;
+    } catch (e) {
+      return ['#000000', '#ffffff'];
+    }
+  }
+
+  function paletteFor(el) {
+    if (Array.isArray(look.colors) && look.colors.length >= 2) return look.colors.slice(0, 16);
+    const id = look.palette || effect.palette || 'mono';
+    if (id === 'original') return null;
+    if (id === 'custom') return Array.isArray(look.custom) && look.custom.length >= 2 ? look.custom.slice(0, 16) : ['#000000', '#ffffff'];
+    if (id === 'auto') return autoPalette(el, look.autoCount);
+    const p = FX_PALETTES.find(x => x.id === id) || FX_PALETTES[0];
+    return p.colors || null;
+  }
+
+  function loadImage(src) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.decoding = 'async';
+      img.onload = () => resolve(img);
+      img.onerror = reject;
+      img.src = src;
+    });
+  }
+
+  async function start(canvas) {
+    const src = canvas.getAttribute('data-fx-image');
+    if (!src) return;
+    let img;
+    try { img = await loadImage(src); } catch (e) { return; }
+    let engine;
+    try { engine = new FxEngine(canvas); } catch (e) { return; } // no WebGL2 \u2013 the photo stays as it is
+    const program = engine.compile(effect.source);
+    if (!program || !program.ok) return;
+
+    // Keep the texture small: the frame is never drawn larger than MAX_SIDE anyway.
+    let el = img;
+    let w = img.naturalWidth || 1;
+    let h = img.naturalHeight || 1;
+    const max = Math.min(MAX_SIDE, engine.maxSize || MAX_SIDE);
+    if (Math.max(w, h) > max) {
+      const s = max / Math.max(w, h);
+      el = document.createElement('canvas');
+      el.width = Math.max(1, Math.round(w * s));
+      el.height = Math.max(1, Math.round(h * s));
+      el.getContext('2d').drawImage(img, 0, 0, el.width, el.height);
+      w = el.width;
+      h = el.height;
+    }
+    engine.setSource(el);
+    if (getComputedStyle(canvas).objectFit === 'fill') canvas.style.objectFit = 'cover';
+
+    const design = fxDesignSize(w, h);
+    const lookNow = { palette: paletteFor(el), adjust, finish };
+    const animated = moves() && !reduceMotion;
+    const t0 = performance.now();
+    let raf = 0;
+    let visible = true;
+    let lost = false;
+
+    // Rendered at the photo's aspect ratio, as large as the box shows it (object-fit: cover crops the rest).
+    function outSize() {
+      const r = canvas.getBoundingClientRect();
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      const cover = Math.max((r.width || w) / w, (r.height || h) / h) * dpr;
+      const k = Math.min(1, MAX_SIDE / Math.max(w * cover, h * cover));
+      return { width: Math.max(16, Math.round(w * cover * k)), height: Math.max(16, Math.round(h * cover * k)) };
+    }
+
+    function frame(now) {
+      raf = 0;
+      if (lost) return;
+      let ok = false;
+      try {
+        ok = engine.render({ program, effect, params, layers: [], look: lookNow, out: outSize(), design, time: ((now || performance.now()) - t0) / 1000 });
+      } catch (e) {
+        ok = false;
+      }
+      if (ok) canvas.classList.add('is-live');
+      if (ok && animated && visible) raf = requestAnimationFrame(frame);
+    }
+    const kick = () => { if (!raf && !lost) raf = requestAnimationFrame(frame); };
+
+    canvas.addEventListener('webglcontextlost', e => {
+      e.preventDefault();
+      lost = true;
+      canvas.classList.remove('is-live');
+      if (raf) cancelAnimationFrame(raf);
+      raf = 0;
+    });
+    if ('IntersectionObserver' in window) {
+      new IntersectionObserver(entries => {
+        visible = entries.some(en => en.isIntersecting);
+        if (visible) kick();
+      }, { rootMargin: '120px' }).observe(canvas);
+    }
+    if ('ResizeObserver' in window) {
+      let last = '';
+      new ResizeObserver(() => {
+        const r = canvas.getBoundingClientRect();
+        const key = Math.round(r.width) + 'x' + Math.round(r.height);
+        if (key !== last) { last = key; kick(); }
+      }).observe(canvas);
+    }
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        if (raf) cancelAnimationFrame(raf);
+        raf = 0;
+      } else kick();
+    });
+    kick();
+  }
+
+  canvases.forEach(c => { start(c); });
+})();
+`, "/app/public/fx-engine.js": "'use strict';\n\n// hombresai Effects engine \u2013 procedural image and video effects rendered on the GPU (WebGL2).\n// An effect is a small GLSL file from the effects/ folder (see effects/README.md): a `vec4 effect(vec2 uv)`\n// function plus `@param` uniforms that become sliders. Everything runs in the browser \u2013 no AI, no network.\n\nconst FX_DESIGN_LONG = 1080; // effect sizes are measured on this long side, whatever the output resolution\n\nfunction fxHexToRgb(hex) {\n  const n = parseInt(String(hex).slice(1, 7), 16) || 0;\n  return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];\n}\nfunction fxLuma(hex) {\n  const [r, g, b] = fxHexToRgb(hex);\n  return 0.2126 * r + 0.7152 * g + 0.0722 * b;\n}\n\n// First colour = background / darkest end of the ramp. Hardware palettes are sorted by brightness.\nconst FX_PALETTES = [\n  { id: 'mono', group: 'Mono', label: 'Black & white', colors: ['#000000', '#ffffff'] },\n  { id: 'newsprint', group: 'Mono', label: 'Newsprint', colors: ['#14110d', '#f1ece2'] },\n  { id: 'amber', group: 'Mono', label: 'Amber terminal', colors: ['#0a0500', '#ffb000'] },\n  { id: 'phosphor', group: 'Mono', label: 'Green phosphor', colors: ['#010903', '#3dff7e'] },\n  { id: 'gold', group: 'Mono', label: 'Gold', colors: ['#000000', '#6b4e00', '#ffe14a'] },\n  { id: 'blueprint', group: 'Mono', label: 'Blueprint', colors: ['#0b3a8c', '#e8f1ff'] },\n  { id: 'violet', group: 'Neon', label: 'Violet glow', colors: ['#05010c', '#2c0c78', '#e0193f', '#b13ce6', '#ffa6f5'] },\n  { id: 'acid', group: 'Neon', label: 'Acid', colors: ['#000000', '#5a2bff', '#7cff3a'] },\n  { id: 'synth', group: 'Neon', label: 'Synthwave', colors: ['#0d0221', '#6a1b9a', '#ff2a6d', '#05d9e8'] },\n  { id: 'blood', group: 'Neon', label: 'Blood moon', colors: ['#050000', '#4a0012', '#d1002c', '#ff9aa2'] },\n  { id: 'ice', group: 'Neon', label: 'Ice', colors: ['#020814', '#0f3d6e', '#38b6ff', '#e8fbff'] },\n  { id: 'thermal', group: 'Neon', label: 'Thermal', colors: ['#000000', '#2b0a5c', '#b8155b', '#ff6a00', '#ffe14d', '#ffffff'] },\n  { id: 'gameboy', group: 'Retro', label: 'Game Boy', colors: ['#0f380f', '#306230', '#8bac0f', '#9bbc0f'] },\n  { id: 'cga', group: 'Retro', label: 'CGA', colors: ['#000000', '#ff55ff', '#55ffff', '#ffffff'] },\n  { id: 'pico8', group: 'Retro', label: 'PICO-8', sort: true, colors: ['#000000', '#1d2b53', '#7e2553', '#008751', '#ab5236', '#5f574f', '#c2c3c7', '#fff1e8', '#ff004d', '#ffa300', '#ffec27', '#00e436', '#29adff', '#83769c', '#ff77a8', '#ffccaa'] },\n  { id: 'c64', group: 'Retro', label: 'C64', sort: true, colors: ['#000000', '#ffffff', '#880000', '#aaffee', '#cc44cc', '#00cc55', '#0000aa', '#eeee77', '#dd8855', '#664400', '#ff7777', '#333333', '#777777', '#aaff66', '#0088ff', '#bbbbbb'] },\n  { id: 'teletext', group: 'Retro', label: 'Teletext', colors: ['#000000', '#0000ff', '#ff0000', '#ff00ff', '#00ff00', '#00ffff', '#ffff00', '#ffffff'] },\n  { id: 'sepia', group: 'Retro', label: 'Sepia', colors: ['#1a120b', '#5c4033', '#a67b5b', '#f1e3c8'] },\n  { id: 'auto', group: 'Image', label: 'From your image', colors: null },\n  { id: 'original', group: 'Image', label: 'Original colors', colors: null },\n  { id: 'custom', group: 'Image', label: 'Custom', colors: null },\n].map(p => (p.sort ? { ...p, colors: [...p.colors].sort((a, b) => fxLuma(a) - fxLuma(b)) } : p));\n\n// Character sets for glyph(): mode 0 = ordered from empty to dense, 1 = the user's text, 2 = random (matrix).\nconst FX_CHARSETS = [\n  { id: 'classic', label: 'Classic', chars: ' .:-=+*#%@' },\n  { id: 'dense', label: 'Dense', chars: ' .\\'`^\",:;Il!i><~+_-?][}{1)(|\\\\/tfjrxnuvczXYUJCLQ0OZmwqpdbkhao*#MW&8%B@$' },\n  { id: 'blocks', label: 'Blocks', chars: ' \u2591\u2592\u2593\u2588' },\n  { id: 'binary', label: 'Binary', chars: ' 01' },\n  { id: 'braille', label: 'Braille', chars: ' \u2801\u2803\u2807\u280F\u281F\u283F\u287F\u28FF' },\n  { id: 'dots', label: 'Dots', chars: ' \xB7\u2022\u25CF' },\n  { id: 'hearts', label: 'Hearts', chars: ' \xB7\u2661\u2665' },\n  { id: 'matrix', label: 'Matrix', chars: '\uFF71\uFF72\uFF73\uFF74\uFF75\uFF76\uFF77\uFF78\uFF79\uFF7A\uFF7B\uFF7C\uFF7D\uFF7E\uFF7F\uFF80\uFF81\uFF82\uFF83\uFF84\uFF85\uFF86\uFF87\uFF88\uFF89\uFF8A\uFF8B\uFF8C\uFF8D\uFF8E\uFF8F\uFF90\uFF91\uFF92\uFF93\uFF94\uFF95\uFF96\uFF97\uFF98\uFF99\uFF9A\uFF9B\uFF9C\uFF9D0123456789', mode: 2 },\n  { id: 'text', label: 'Your text', chars: null, mode: 1 },\n];\n\n// Error-diffusion kernels: [dx, dy, weight] triples; the weights are divided by `div`.\nconst FX_KERNELS = [\n  { id: 'floyd', label: 'Floyd\u2013Steinberg', div: 16, taps: [1, 0, 7, -1, 1, 3, 0, 1, 5, 1, 1, 1] },\n  { id: 'atkinson', label: 'Atkinson', div: 8, taps: [1, 0, 1, 2, 0, 1, -1, 1, 1, 0, 1, 1, 1, 1, 1, 0, 2, 1] },\n  { id: 'jjn', label: 'Jarvis\u2013Judice\u2013Ninke', div: 48, taps: [1, 0, 7, 2, 0, 5, -2, 1, 3, -1, 1, 5, 0, 1, 7, 1, 1, 5, 2, 1, 3, -2, 2, 1, -1, 2, 3, 0, 2, 5, 1, 2, 3, 2, 2, 1] },\n  { id: 'stucki', label: 'Stucki', div: 42, taps: [1, 0, 8, 2, 0, 4, -2, 1, 2, -1, 1, 4, 0, 1, 8, 1, 1, 4, 2, 1, 2, -2, 2, 1, -1, 2, 2, 0, 2, 4, 1, 2, 2, 2, 2, 1] },\n  { id: 'burkes', label: 'Burkes', div: 32, taps: [1, 0, 8, 2, 0, 4, -2, 1, 2, -1, 1, 4, 0, 1, 8, 1, 1, 4, 2, 1, 2] },\n  { id: 'sierra', label: 'Sierra', div: 32, taps: [1, 0, 5, 2, 0, 3, -2, 1, 2, -1, 1, 4, 0, 1, 5, 1, 1, 4, 2, 1, 2, -1, 2, 2, 0, 2, 3, 1, 2, 2] },\n  { id: 'sierra2', label: 'Two-row Sierra', div: 16, taps: [1, 0, 4, 2, 0, 3, -2, 1, 1, -1, 1, 2, 0, 1, 3, 1, 1, 2, 2, 1, 1] },\n  { id: 'sierralite', label: 'Sierra Lite', div: 4, taps: [1, 0, 2, -1, 1, 1, 0, 1, 1] },\n  { id: 'falsefloyd', label: 'False Floyd\u2013Steinberg', div: 8, taps: [1, 0, 3, 0, 1, 3, 1, 1, 2] },\n  { id: 'row', label: 'Row streaks (1D)', div: 1, taps: [1, 0, 1] },\n  { id: 'column', label: 'Column streaks (1D)', div: 1, taps: [0, 1, 1] },\n  { id: 'fan', label: 'Fan', div: 16, taps: [1, 0, 7, -2, 1, 1, -1, 1, 3, 0, 1, 5] },\n  { id: 'shiaufan', label: 'Shiau\u2013Fan', div: 8, taps: [1, 0, 4, -2, 1, 1, -1, 1, 1, 0, 1, 2] },\n  { id: 'shiaufan2', label: 'Shiau\u2013Fan 2', div: 16, taps: [1, 0, 8, -3, 1, 1, -2, 1, 1, -1, 1, 2, 0, 1, 4] },\n  { id: 'stevensonarce', label: 'Stevenson\u2013Arce', div: 200, taps: [2, 0, 32, -3, 1, 12, -1, 1, 26, 1, 1, 30, 3, 1, 16, -2, 2, 12, 0, 2, 26, 2, 2, 12, -3, 3, 5, -1, 3, 12, 1, 3, 12, 3, 3, 5] },\n  { id: 'riemersma', label: 'Riemersma (Hilbert curve)', path: 'hilbert' },\n];\n\nconst FX_FINISH_DEFAULTS ={ glow: 0, glowSize: 14, glowThreshold: 0.3, scanlines: 0, vignette: 0, grain: 0, bg: 'auto' };\nconst FX_ADJUST_DEFAULTS = { brightness: 0, contrast: 0, saturation: 1, gamma: 1, invert: false };\n\n// \u2500\u2500 Shaders \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n\nconst FX_VERTEX = `#version 300 es\nin vec2 aPos;\nout vec2 vUv;\nvoid main() {\n  vUv = aPos * 0.5 + 0.5;\n  gl_Position = vec4(aPos, 0.0, 1.0);\n}\n`;\n\n// Crossfade two finished frames (A \u2192 B by uT) \u2013 the timeline's gradual transition between keyframes.\nconst FX_MIX = `#version 300 es\nprecision highp float;\nin vec2 vUv;\nout vec4 fragColor;\nuniform sampler2D uA;\nuniform sampler2D uB;\nuniform float uT;\nvoid main() {\n  fragColor = mix(texture(uA, vUv), texture(uB, vUv), clamp(uT, 0.0, 1.0));\n}\n`;\n\n// Shared header of every effect \u2013 documented in effects/README.md.\nconst FX_PRELUDE = `#version 300 es\nprecision highp float;\nprecision highp int;\nin vec2 vUv;\nout vec4 fragColor;\nuniform sampler2D uImage;\nuniform vec2 uSize;\nuniform vec2 uOutSize;\nuniform float uTime;\nuniform vec3 uPal[16];\nuniform int uPalN;\nuniform bool uPalOriginal;\nuniform bool uPaperMode;\nuniform sampler2D uGlyphs;\nuniform int uGlyphCount;\nuniform int uGlyphCols;\nuniform int uGlyphRows;\nuniform int uGlyphMode;\nuniform float uGlyphCellPx;\nuniform sampler2D uDither;\nuniform vec2 uDitherSize;\nuniform sampler2D uBlueNoise;\nconst float PI = 3.14159265359;\nconst float TAU = 6.28318530718;\nfloat luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }\nvec4 img(vec2 uv) { return texture(uImage, uv); }\nfloat outScale() { return uOutSize.x / uSize.x; }\nvec4 imgCell(vec2 uv, float cellPx) { return textureLod(uImage, uv, log2(max(cellPx * outScale(), 1.0))); }\nvec2 rot(vec2 p, float deg) { float a = radians(deg); float c = cos(a); float s = sin(a); return vec2(c * p.x - s * p.y, s * p.x + c * p.y); }\nfloat hash(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }\nfloat ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }\nfloat blueNoise(vec2 cell) { return texelFetch(uBlueNoise, ivec2(mod(floor(cell), 64.0)), 0).r; }\nfloat bayer(vec2 cell, int n) {\n  int x = int(floor(cell.x));\n  int y = int(floor(cell.y));\n  int bits = n <= 2 ? 1 : (n <= 4 ? 2 : (n <= 8 ? 3 : 4));\n  int v = 0;\n  for (int i = 0; i < 4; i++) {\n    if (i >= bits) break;\n    int xb = (x >> i) & 1;\n    int yb = (y >> i) & 1;\n    v = (v << 2) | (((xb ^ yb) << 1) | yb);\n  }\n  return (float(v) + 0.5) / float(1 << (2 * bits));\n}\nfloat cover(float dist, float size) { return clamp((size - dist) / max(fwidth(dist), 1e-5) + 0.5, 0.0, 1.0); }\nfloat inkAmount(float lum) { return uPaperMode ? 1.0 - lum : lum; }\nvec3 palAt(int i) { return uPal[clamp(i, 0, max(uPalN - 1, 0))]; }\nint palIndex(float t) { return int(clamp(floor(t * float(uPalN)), 0.0, float(uPalN - 1))); }\nvec3 pal(float t) { return palAt(palIndex(t)); }\nvec3 palSmooth(float t) {\n  float x = clamp(t, 0.0, 1.0) * float(max(uPalN - 1, 1));\n  int i = int(floor(x));\n  return mix(palAt(i), palAt(i + 1), fract(x));\n}\nvec3 ink(float amount, vec3 src) {\n  if (uPalOriginal) return src;\n  if (uPalN < 2) return palAt(0);\n  int k = int(floor(clamp(amount, 0.0, 0.9999) * float(uPalN - 1)));\n  return uPaperMode ? palAt(uPalN - 2 - k) : palAt(1 + k);\n}\nint nearestIndex(vec3 c) {\n  int best = 0;\n  float bestD = 1e9;\n  for (int i = 0; i < 16; i++) {\n    if (i >= uPalN) break;\n    vec3 d = c - uPal[i];\n    float e = dot(d * d, vec3(0.30, 0.59, 0.11));\n    if (e < bestD) { bestD = e; best = i; }\n  }\n  return best;\n}\nvec3 nearestColor(vec3 c) { return uPalOriginal ? c : palAt(nearestIndex(c)); }\nvec4 paletteOut(int i) { return vec4(palAt(i), i == (uPaperMode ? uPalN - 1 : 0) ? 0.0 : 1.0); }\nfloat glyph(int index, vec2 local, float cellPx) {\n  if (uGlyphCount <= 0) return 0.0;\n  int i = clamp(index, 0, uGlyphCount - 1);\n  float cx = float(i % uGlyphCols);\n  float cy = float(i / uGlyphCols);\n  vec2 l = clamp(local, 0.0, 1.0);\n  vec2 g = vec2((cx + l.x) / float(uGlyphCols), 1.0 - (cy + 1.0 - l.y) / float(uGlyphRows));\n  float lod = log2(max(uGlyphCellPx / max(cellPx * outScale(), 1.0), 1.0));\n  return textureLod(uGlyphs, g, lod).a;\n}\nvec4 dithered(vec2 uv) { return texture(uDither, uv); }\n`;\nconst FX_PRELUDE_LINES = FX_PRELUDE.split('\\n').length - 1;\nconst FX_MAIN = '\\nvoid main() {\\n  fragColor = effect(vUv);\\n}\\n';\nconst FX_RESERVED = new Set(['uImage', 'uSize', 'uOutSize', 'uTime', 'uPal', 'uPalN', 'uPalOriginal', 'uPaperMode', 'uGlyphs',\n  'uGlyphCount', 'uGlyphCols', 'uGlyphRows', 'uGlyphMode', 'uGlyphCellPx', 'uDither', 'uDitherSize', 'uBlueNoise', 'vUv', 'fragColor']);\n\n// The source image is composited over black, then brightness / contrast / saturation / gamma are applied.\nconst FX_ADJUST = `#version 300 es\nprecision highp float;\nin vec2 vUv;\nout vec4 fragColor;\nuniform sampler2D uSrc;\nuniform float uBrightness;\nuniform float uContrast;\nuniform float uSaturation;\nuniform float uGamma;\nuniform bool uInvert;\nuniform bool uBypass;\nvoid main() {\n  vec4 s = texture(uSrc, vUv);\n  vec3 c = s.rgb * s.a;\n  if (!uBypass) {\n    c = (c - 0.5) * uContrast + 0.5 + uBrightness;\n    float l = dot(c, vec3(0.2126, 0.7152, 0.0722));\n    c = mix(vec3(l), c, uSaturation);\n    c = pow(clamp(c, 0.0, 1.0), vec3(1.0 / uGamma));\n    if (uInvert) c = 1.0 - c;\n  }\n  fragColor = vec4(clamp(c, 0.0, 1.0), 1.0);\n}\n`;\n\n// Glow, step 1: the bright parts of the composited image, downsampled 4\xD7 (a 4\xD74 box from four bilinear taps).\nconst FX_BRIGHT = `#version 300 es\nprecision highp float;\nin vec2 vUv;\nout vec4 fragColor;\nuniform sampler2D uTex;\nuniform vec2 uTexel;\nuniform vec3 uBg;\nuniform bool uTransparent;\nuniform float uThreshold;\nvec3 comp(vec2 uv) {\n  vec4 f = texture(uTex, uv);\n  return uTransparent ? f.rgb * f.a : mix(uBg, f.rgb, f.a);\n}\nvoid main() {\n  vec3 c = 0.25 * (comp(vUv + uTexel * vec2(-1.0, -1.0)) + comp(vUv + uTexel * vec2(1.0, -1.0))\n    + comp(vUv + uTexel * vec2(-1.0, 1.0)) + comp(vUv + uTexel * vec2(1.0, 1.0)));\n  float l = max(c.r, max(c.g, c.b));\n  fragColor = vec4(c * smoothstep(uThreshold, uThreshold + 0.25, l), 1.0);\n}\n`;\n\n// Layers: the result so far, flattened over the background, becomes the next effect\u2019s image.\nconst FX_COMPOSITE = `#version 300 es\nprecision highp float;\nin vec2 vUv;\nout vec4 fragColor;\nuniform sampler2D uTex;\nuniform vec3 uBg;\nvoid main() {\n  vec4 f = texture(uTex, vUv);\n  fragColor = vec4(mix(uBg, f.rgb, f.a), 1.0);\n}\n`;\n\n// Glow, step 2: separable Gaussian blur (9 taps through 5 bilinear fetches).\nconst FX_BLUR = `#version 300 es\nprecision highp float;\nin vec2 vUv;\nout vec4 fragColor;\nuniform sampler2D uTex;\nuniform vec2 uDir;\nvoid main() {\n  vec3 c = texture(uTex, vUv).rgb * 0.2270270270;\n  c += texture(uTex, vUv + uDir * 1.3846153846).rgb * 0.3162162162;\n  c += texture(uTex, vUv - uDir * 1.3846153846).rgb * 0.3162162162;\n  c += texture(uTex, vUv + uDir * 3.2307692308).rgb * 0.0702702703;\n  c += texture(uTex, vUv - uDir * 3.2307692308).rgb * 0.0702702703;\n  fragColor = vec4(c, 1.0);\n}\n`;\n\n// Background, glow, scan lines, vignette and grain on top of the effect.\nconst FX_FINAL = `#version 300 es\nprecision highp float;\nin vec2 vUv;\nout vec4 fragColor;\nuniform sampler2D uTex;\nuniform sampler2D uBloom;\nuniform bool uHasBloom;\nuniform float uGlow;\nuniform vec3 uBg;\nuniform bool uTransparent;\nuniform float uScanlines;\nuniform float uVignette;\nuniform float uGrain;\nuniform float uTime;\nuniform vec2 uSize;\nuniform bool uFlipY;\nfloat hash(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }\nvoid main() {\n  vec2 uv = uFlipY ? vec2(vUv.x, 1.0 - vUv.y) : vUv;\n  vec4 f = texture(uTex, uv);\n  vec3 c = uTransparent ? f.rgb * f.a : mix(uBg, f.rgb, f.a);\n  float a = uTransparent ? f.a : 1.0;\n  if (uHasBloom) {\n    vec3 b = texture(uBloom, uv).rgb * uGlow * 1.6;\n    c += b;\n    a = max(a, clamp(max(b.r, max(b.g, b.b)), 0.0, 1.0));\n  }\n  vec2 px = uv * uSize;\n  if (uScanlines > 0.0) c *= mix(1.0, 0.55 + 0.45 * cos(px.y * 6.28318530718 / 3.0), uScanlines);\n  if (uVignette > 0.0) c *= mix(1.0, smoothstep(0.95, 0.25, length(uv - 0.5) * 1.35), uVignette);\n  if (uGrain > 0.0) c += (hash(floor(px * 1.5) + fract(uTime * 7.31) * 113.0) - 0.5) * uGrain * 0.3;\n  c = clamp(c, 0.0, 1.0);\n  fragColor = uTransparent ? vec4(c / max(a, 0.0001), a) : vec4(c, 1.0);\n}\n`;\n\n// \u2500\u2500 Parsing effect files \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n\nfunction fxAttrs(text) {\n  const out = {};\n  for (const m of String(text).matchAll(/(\\w+)\\s*=\\s*(?:\"([^\"]*)\"|(\\S+))/g)) out[m[1]] = m[2] ?? m[3];\n  return out;\n}\n\nconst fxNum = (v, fallback) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : fallback);\n\n// Lists behind the `type=charset` and `type=kernel` parameters (the value is the index).\nconst FX_LISTS = { charset: FX_CHARSETS, kernel: FX_KERNELS };\n\nfunction fxParam(type, name, a) {\n  const label = a.label || name.replace(/^u/, '');\n  const show = a.show || null; // e.g. \"uModulate>0\" or \"original\" \u2013 the control is hidden otherwise\n  if (type === 'bool') return { name, label, show, type: 'bool', default: a.default === 'true' };\n  if (type === 'vec3') return { name, label, show, type: 'color', default: /^#[0-9a-f]{6}$/i.test(a.default || '') ? a.default.toLowerCase() : '#ffffff' };\n  if (type === 'int' && FX_LISTS[a.type]) {\n    const list = FX_LISTS[a.type];\n    const idx = list.findIndex(c => c.id === a.default);\n    return { name, label, show, type: a.type, default: idx >= 0 ? idx : Math.max(0, Math.min(list.length - 1, Math.round(fxNum(a.default, 0)))) };\n  }\n  if (type === 'int' && a.options) {\n    const options = a.options.split(',').map(s => s.trim()).filter(Boolean);\n    return { name, label, show, type: 'select', options, default: Math.max(0, Math.min(options.length - 1, Math.round(fxNum(a.default, 0)))) };\n  }\n  const isInt = type === 'int';\n  let min = fxNum(a.min, 0);\n  let max = fxNum(a.max, isInt ? 10 : 1);\n  if (max < min) [min, max] = [max, min];\n  const step = Math.max(isInt ? 1 : 1e-4, fxNum(a.step, isInt ? 1 : (max - min) / 100));\n  return { name, label, show, type: isInt ? 'int' : 'float', min, max, step, default: Math.max(min, Math.min(max, fxNum(a.default, min))) };\n}\n\n// Coerce a value (from a preset, saved settings or a slider) to what the parameter accepts.\nfunction fxCoerce(p, v) {\n  if (v == null) return p.default;\n  switch (p.type) {\n    case 'bool': return v === true || v === 'true' || v === 1 || v === '1';\n    case 'color': return /^#[0-9a-f]{6}$/i.test(String(v)) ? String(v).toLowerCase() : p.default;\n    case 'charset':\n    case 'kernel': {\n      const list = FX_LISTS[p.type];\n      const idx = typeof v === 'string' && !/^\\d+$/.test(v) ? list.findIndex(c => c.id === v) : Number(v);\n      return idx >= 0 && idx < list.length ? idx : p.default;\n    }\n    case 'select': return Math.max(0, Math.min(p.options.length - 1, Math.round(fxNum(v, p.default))));\n    default: {\n      const n = fxNum(v, p.default);\n      return Math.max(p.min, Math.min(p.max, p.type === 'int' ? Math.round(n) : n));\n    }\n  }\n}\n\nfunction fxParseEffect(source, extra = {}) {\n  const info = { name: '', category: 'Other', description: '', palette: null, finish: {}, presets: [], animated: null, cpu: null };\n  const params = [];\n  for (const line of String(source).split(/\\r?\\n/)) {\n    let m = line.match(/^\\s*\\/\\/\\s*@(name|category|description|palette|cpu)\\s+(.+?)\\s*$/);\n    if (m) { info[m[1]] = m[2]; continue; }\n    m = line.match(/^\\s*\\/\\/\\s*@(finish|preset|animated)\\b(.*)$/);\n    if (m) {\n      const attrs = fxAttrs(m[2]);\n      if (m[1] === 'finish') Object.assign(info.finish, attrs);\n      else if (m[1] === 'preset') { if (attrs.name) info.presets.push(attrs); }\n      else info.animated = { param: attrs.param || null };\n      continue;\n    }\n    m = line.match(/^\\s*uniform\\s+(float|int|bool|vec3)\\s+(\\w+)\\s*;\\s*\\/\\/\\s*@param\\b(.*)$/);\n    if (m && !FX_RESERVED.has(m[2]) && !params.some(p => p.name === m[2])) params.push(fxParam(m[1], m[2], fxAttrs(m[3])));\n  }\n  if (!info.animated && /\\buTime\\b/.test(String(source).replace(/\\/\\/.*$/gm, ''))) info.animated = { param: null };\n  if (info.palette && !FX_PALETTES.some(p => p.id === info.palette)) info.palette = null;\n  return { ...extra, ...info, name: info.name || extra.name || extra.id || 'Untitled effect', params, source: String(source) };\n}\n\n// Finish values from `@finish` / `@preset` attributes.\nfunction fxFinishFrom(attrs) {\n  const out = {};\n  for (const key of ['glow', 'glowSize', 'glowThreshold', 'scanlines', 'vignette', 'grain']) {\n    if (attrs[key] != null && Number.isFinite(Number(attrs[key]))) out[key] = Number(attrs[key]);\n  }\n  if (attrs.bg) out.bg = /^#[0-9a-f]{6}$/i.test(attrs.bg) || attrs.bg === 'transparent' ? attrs.bg.toLowerCase() : 'auto';\n  return out;\n}\n\n// Line numbers in compiler errors point at the effect file, not at the shared header.\nfunction fxCompileErrors(log) {\n  const errors = [];\n  for (const line of String(log || '').split('\\n')) {\n    const m = line.match(/^\\s*ERROR:\\s*\\d+:(\\d+):\\s*(.*)$/);\n    if (m) errors.push({ line: Math.max(1, Number(m[1]) - FX_PRELUDE_LINES), message: m[2].trim() });\n    else if (line.trim() && !errors.length) errors.push({ line: 0, message: line.trim() });\n  }\n  return errors;\n}\n\nfunction fxErrorText(result) {\n  return (result.errors?.length ? result.errors : [{ line: 0, message: result.log || 'Unknown error' }])\n    .map(e => (e.line ? `line ${e.line}: ${e.message}` : e.message)).join('\\n');\n}\n\n// Strip what the header already provides (an AI coder sometimes adds it), keeping the line numbers intact.\nfunction fxSanitize(source) {\n  return String(source).replace(/\\r\\n?/g, '\\n').split('\\n').map(line => {\n    const t = line.trim();\n    if (/^#\\s*version\\b/.test(t) || /^precision\\s+\\w+\\s+\\w+\\s*;$/.test(t)) return '';\n    const m = t.match(/^(?:uniform|in|out)\\s+\\w+\\s+(\\w+)\\s*(?:\\[\\s*\\d+\\s*\\])?\\s*;/);\n    if (m && FX_RESERVED.has(m[1])) return '';\n    return line;\n  }).join('\\n');\n}\n\n// \u2500\u2500 Error diffusion (CPU) \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n// Every pixel depends on the ones before it, so this can\u2019t run in a shader. It works on the grid of big\n// pixels (design size \xF7 pixel size), which keeps it fast enough for video.\n\nfunction fxHashXY(x, y) {\n  let h = (Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263)) | 0;\n  h = Math.imul(h ^ (h >>> 13), 1274126177);\n  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;\n}\n\n// Threshold modulation turns the diffusion into lines, waves, rings or dots (an offset of \xB10.5 \xD7 amount).\nfunction fxModulation(o, w, h, src) {\n  const amt = o.modAmount;\n  if (!o.modulate || !(amt > 0)) return null;\n  const S = Math.max(0.5, o.modScale);\n  const a = (o.modAngle * Math.PI) / 180;\n  const ca = Math.cos(a);\n  const sa = Math.sin(a);\n  const ph = o.time * o.speed;\n  const TAU = Math.PI * 2;\n  // u runs across the lines, v along them \u2013 at 0\xB0 the lines are horizontal\n  switch (o.modulate) {\n    case 1: return (x, y) => 0.5 * amt * Math.sin(TAU * ((y * ca + x * sa) / S + ph));\n    case 2: return (x, y) => {\n      const u = y * ca + x * sa;\n      const v = x * ca - y * sa;\n      return 0.5 * amt * Math.sin(TAU * ((u + Math.sin((TAU * v) / (S * 5)) * S * 0.6) / S + ph));\n    };\n    case 3: {\n      const cx = w / 2;\n      const cy = h / 2;\n      return (x, y) => 0.5 * amt * Math.sin(TAU * (Math.hypot(x - cx, y - cy) / S - ph));\n    }\n    case 4: return (x, y) => 0.25 * amt * (Math.sin(TAU * ((y * ca + x * sa) / S + ph)) + Math.sin(TAU * ((x * ca - y * sa) / S)));\n    case 5: return (x, y, i) => { // flow \u2013 lines that bend with the brightness of the image\n      const j = i * 4;\n      const l = (0.2126 * src[j] + 0.7152 * src[j + 1] + 0.0722 * src[j + 2]) / 255;\n      return 0.5 * amt * Math.sin(TAU * ((y * ca + x * sa) / S + l * o.warp + ph));\n    };\n    case 6: {\n      const frame = Math.floor(ph * 24) * 131;\n      return (x, y) => amt * (fxHashXY(x, y + frame) - 0.5);\n    }\n    default: return null;\n  }\n}\n\n// Pixel indices along a Hilbert curve covering w \xD7 h (for Riemersma dithering), cached per size.\nconst fxHilbertCache = new Map();\nfunction fxHilbertOrder(w, h) {\n  const key = `${w}x${h}`;\n  if (fxHilbertCache.has(key)) return fxHilbertCache.get(key);\n  let n = 1;\n  while (n < Math.max(w, h)) n *= 2;\n  const order = new Int32Array(w * h);\n  let k = 0;\n  for (let d = 0; d < n * n; d++) {\n    let x = 0;\n    let y = 0;\n    let t = d;\n    for (let s = 1; s < n; s *= 2) {\n      const rx = 1 & (t >> 1);\n      const ry = 1 & (t ^ rx);\n      if (ry === 0) {\n        if (rx === 1) {\n          x = s - 1 - x;\n          y = s - 1 - y;\n        }\n        const tmp = x;\n        x = y;\n        y = tmp;\n      }\n      x += s * rx;\n      y += s * ry;\n      t >>= 2;\n    }\n    if (x < w && y < h) order[k++] = y * w + x;\n  }\n  if (fxHilbertCache.size > 6) fxHilbertCache.clear();\n  fxHilbertCache.set(key, order);\n  return order;\n}\n\n/**\n * src: RGBA bytes (w \xD7 h). o.palette: [[r, g, b] 0..1] (darkest first) or null for the original colours.\n * Returns RGBA bytes \u2013 palette colours, with the background colour transparent.\n */\nfunction fxDiffuse(src, w, h, o) {\n  const kernel = FX_KERNELS[o.kernel] || FX_KERNELS[0];\n  if (kernel.path === 'hilbert') return fxDiffuseHilbert(src, w, h, o);\n  const taps = kernel.taps;\n  const k = Math.max(0, Math.min(1, o.strength)) / kernel.div;\n  const n = w * h;\n  const out = new Uint8Array(n * 4);\n  const pal = o.palette;\n  const mode = !pal ? 'levels' : o.nearest ? 'nearest' : 'ramp';\n  const ch = mode === 'ramp' ? 1 : 3;\n  const buf = new Float32Array(n * ch);\n  for (let i = 0, j = 0; i < n; i++, j += 4) {\n    if (ch === 1) {\n      buf[i] = (0.2126 * src[j] + 0.7152 * src[j + 1] + 0.0722 * src[j + 2]) / 255;\n    } else {\n      buf[i * 3] = src[j] / 255;\n      buf[i * 3 + 1] = src[j + 1] / 255;\n      buf[i * 3 + 2] = src[j + 2] / 255;\n    }\n  }\n  const mod = fxModulation(o, w, h, src);\n  const N = pal ? pal.length : 0;\n  const top = Math.max(1, N - 1);\n  const bg = o.paper ? N - 1 : 0;\n  const bytes = pal ? pal.map(c => c.map(v => Math.round(v * 255))) : null;\n  const L = Math.max(1, Math.round(o.levels) - 1);\n  const bias = o.threshold || 0;\n  let e0 = 0;\n  let e1 = 0;\n  let e2 = 0;\n  for (let y = 0; y < h; y++) {\n    const rev = o.serpentine && (y & 1) === 1;\n    for (let s = 0; s < w; s++) {\n      const x = rev ? w - 1 - s : s;\n      const i = y * w + x;\n      const j = i * 4;\n      const m = mod ? mod(x, y, i) : 0;\n      if (mode === 'ramp') {\n        const v = buf[i] + bias;\n        const idx = Math.max(0, Math.min(N - 1, Math.floor(v * top + 0.5 + m)));\n        e0 = v - idx / top;\n        const c = bytes[idx];\n        out[j] = c[0];\n        out[j + 1] = c[1];\n        out[j + 2] = c[2];\n        out[j + 3] = idx === bg ? 0 : 255;\n      } else if (mode === 'nearest') {\n        const r = buf[i * 3] + bias;\n        const g = buf[i * 3 + 1] + bias;\n        const b = buf[i * 3 + 2] + bias;\n        const off = m * 0.5;\n        let best = 0;\n        let bestD = Infinity;\n        for (let p = 0; p < N; p++) {\n          const c = pal[p];\n          const dr = r + off - c[0];\n          const dg = g + off - c[1];\n          const db = b + off - c[2];\n          const d = 0.30 * dr * dr + 0.59 * dg * dg + 0.11 * db * db;\n          if (d < bestD) { bestD = d; best = p; }\n        }\n        const c = pal[best];\n        e0 = r - c[0];\n        e1 = g - c[1];\n        e2 = b - c[2];\n        const cb = bytes[best];\n        out[j] = cb[0];\n        out[j + 1] = cb[1];\n        out[j + 2] = cb[2];\n        out[j + 3] = best === bg ? 0 : 255;\n      } else {\n        const r = buf[i * 3] + bias;\n        const g = buf[i * 3 + 1] + bias;\n        const b = buf[i * 3 + 2] + bias;\n        const qr = Math.max(0, Math.min(L, Math.floor(r * L + 0.5 + m))) / L;\n        const qg = Math.max(0, Math.min(L, Math.floor(g * L + 0.5 + m))) / L;\n        const qb = Math.max(0, Math.min(L, Math.floor(b * L + 0.5 + m))) / L;\n        e0 = r - qr;\n        e1 = g - qg;\n        e2 = b - qb;\n        out[j] = qr * 255;\n        out[j + 1] = qg * 255;\n        out[j + 2] = qb * 255;\n        out[j + 3] = 255;\n      }\n      for (let t = 0; t < taps.length; t += 3) {\n        const nx = x + (rev ? -taps[t] : taps[t]);\n        const ny = y + taps[t + 1];\n        if (nx < 0 || nx >= w || ny >= h) continue;\n        const f = taps[t + 2] * k;\n        const ni = ny * w + nx;\n        if (ch === 1) {\n          buf[ni] += e0 * f;\n        } else {\n          buf[ni * 3] += e0 * f;\n          buf[ni * 3 + 1] += e1 * f;\n          buf[ni * 3 + 2] += e2 * f;\n        }\n      }\n    }\n  }\n  return out;\n}\n\n// Riemersma: walks the image along a Hilbert curve and spreads each error over the next 16 pixels on the path\n// (the newest errors count most) \u2013 an organic texture without the diagonal artefacts of row-by-row kernels.\nfunction fxDiffuseHilbert(src, w, h, o) {\n  const n = w * h;\n  const out = new Uint8Array(n * 4);\n  const pal = o.palette;\n  const mode = !pal ? 'levels' : o.nearest ? 'nearest' : 'ramp';\n  const chs = mode === 'ramp' ? 1 : 3;\n  const N = pal ? pal.length : 0;\n  const top = Math.max(1, N - 1);\n  const bg = o.paper ? N - 1 : 0;\n  const bytes = pal ? pal.map(c => c.map(v => Math.round(v * 255))) : null;\n  const L = Math.max(1, Math.round(o.levels) - 1);\n  const bias = o.threshold || 0;\n  const strength = Math.max(0, Math.min(1, o.strength));\n  const mod = fxModulation(o, w, h, src);\n  const order = fxHilbertOrder(w, h);\n  const Q = 16;\n  const weights = Array.from({ length: Q }, (_, i) => Math.pow(16, i / (Q - 1)) / 16); // oldest \u2026 newest\n  const hist = [new Float32Array(Q), new Float32Array(Q), new Float32Array(Q)];\n  const v = [0, 0, 0];\n  const e = [0, 0, 0];\n  let head = 0; // the oldest slot of the error ring\n  for (let k = 0; k < n; k++) {\n    const i = order[k];\n    const x = i % w;\n    const y = (i - x) / w;\n    const j = i * 4;\n    if (chs === 1) {\n      v[0] = (0.2126 * src[j] + 0.7152 * src[j + 1] + 0.0722 * src[j + 2]) / 255 + bias;\n    } else {\n      v[0] = src[j] / 255 + bias;\n      v[1] = src[j + 1] / 255 + bias;\n      v[2] = src[j + 2] / 255 + bias;\n    }\n    for (let c = 0; c < chs; c++) {\n      let s = 0;\n      const hc = hist[c];\n      for (let q = 0; q < Q; q++) s += hc[(head + q) % Q] * weights[q];\n      e[c] = v[c] + s * strength;\n    }\n    const m = mod ? mod(x, y, i) : 0;\n    if (mode === 'ramp') {\n      const idx = Math.max(0, Math.min(N - 1, Math.floor(e[0] * top + 0.5 + m)));\n      hist[0][head] = v[0] - idx / top;\n      const c = bytes[idx];\n      out[j] = c[0];\n      out[j + 1] = c[1];\n      out[j + 2] = c[2];\n      out[j + 3] = idx === bg ? 0 : 255;\n    } else if (mode === 'nearest') {\n      const off = m * 0.5;\n      let best = 0;\n      let bestD = Infinity;\n      for (let p = 0; p < N; p++) {\n        const c = pal[p];\n        const dr = e[0] + off - c[0];\n        const dg = e[1] + off - c[1];\n        const db = e[2] + off - c[2];\n        const d = 0.30 * dr * dr + 0.59 * dg * dg + 0.11 * db * db;\n        if (d < bestD) { bestD = d; best = p; }\n      }\n      const c = pal[best];\n      hist[0][head] = v[0] - c[0];\n      hist[1][head] = v[1] - c[1];\n      hist[2][head] = v[2] - c[2];\n      const cb = bytes[best];\n      out[j] = cb[0];\n      out[j + 1] = cb[1];\n      out[j + 2] = cb[2];\n      out[j + 3] = best === bg ? 0 : 255;\n    } else {\n      for (let c = 0; c < 3; c++) {\n        const q = Math.max(0, Math.min(L, Math.floor(e[c] * L + 0.5 + m))) / L;\n        hist[c][head] = v[c] - q;\n        out[j + c] = q * 255;\n      }\n      out[j + 3] = 255;\n    }\n    head = (head + 1) % Q;\n  }\n  return out;\n}\n\n// Blue-noise threshold map (void-and-cluster, Ulichney 1993): 64\xD764 ranks spread as evenly as possible, so\n// thresholding against it gives a fine grain without visible patterns. Generated once, deterministic.\nfunction fxBlueNoise(size = 64, sigma = 1.5) {\n  const n = size * size;\n  const kern = new Float32Array(n); // Gaussian energy for every (toroidal) offset\n  for (let y = 0; y < size; y++) {\n    for (let x = 0; x < size; x++) {\n      const dx = Math.min(x, size - x);\n      const dy = Math.min(y, size - y);\n      kern[y * size + x] = Math.exp(-(dx * dx + dy * dy) / (2 * sigma * sigma));\n    }\n  }\n  const energy = new Float32Array(n);\n  const bits = new Uint8Array(n);\n  const splat = (p, sign) => {\n    const px = p % size;\n    const py = (p - px) / size;\n    for (let y = 0; y < size; y++) {\n      let ky = y - py;\n      if (ky < 0) ky += size;\n      const krow = ky * size;\n      const row = y * size;\n      for (let x = 0; x < size; x++) {\n        let kx = x - px;\n        if (kx < 0) kx += size;\n        energy[row + x] += sign * kern[krow + kx];\n      }\n    }\n  };\n  const tightest = () => {\n    let best = -1;\n    for (let i = 0; i < n; i++) if (bits[i] && (best < 0 || energy[i] > energy[best])) best = i;\n    return best;\n  };\n  const largestVoid = () => {\n    let best = -1;\n    for (let i = 0; i < n; i++) if (!bits[i] && (best < 0 || energy[i] < energy[best])) best = i;\n    return best;\n  };\n  let seed = 12345;\n  const rnd = () => (seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) / 4294967296;\n  const ones = Math.round(n * 0.1);\n  for (let k = 0; k < ones;) {\n    const p = Math.floor(rnd() * n);\n    if (!bits[p]) {\n      bits[p] = 1;\n      splat(p, 1);\n      k++;\n    }\n  }\n  // 1. spread the starting points evenly: move the tightest cluster into the largest void until it settles\n  for (let guard = 0; guard < n; guard++) {\n    const c = tightest();\n    bits[c] = 0;\n    splat(c, -1);\n    const v = largestVoid();\n    bits[v] = 1;\n    splat(v, 1);\n    if (v === c) break;\n  }\n  const rank = new Float32Array(n);\n  const startBits = bits.slice();\n  const startEnergy = energy.slice();\n  // 2. rank the starting points by taking away the tightest cluster each time\n  for (let r = ones - 1; r >= 0; r--) {\n    const c = tightest();\n    bits[c] = 0;\n    splat(c, -1);\n    rank[c] = r;\n  }\n  // 3. rank the rest by filling the largest void each time\n  bits.set(startBits);\n  energy.set(startEnergy);\n  for (let r = ones; r < n; r++) {\n    const v = largestVoid();\n    bits[v] = 1;\n    splat(v, 1);\n    rank[v] = r;\n  }\n  const out = new Uint8Array(n);\n  for (let i = 0; i < n; i++) out[i] = Math.floor(((rank[i] + 0.5) / n) * 256);\n  return out;\n}\n\n// \u2500\u2500 Engine \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n\nclass FxEngine {\n  constructor(canvas) {\n    const gl = canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: false, preserveDrawingBuffer: true, antialias: false });\n    if (!gl) throw new Error('Your browser can\u2019t run WebGL2, which the effects need. Try a current Chrome, Edge or Firefox.');\n    this.gl = gl;\n    this.canvas = canvas;\n    this.maxSize = gl.getParameter(gl.MAX_TEXTURE_SIZE);\n    const vao = gl.createVertexArray();\n    gl.bindVertexArray(vao);\n    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());\n    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);\n    gl.enableVertexAttribArray(0);\n    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);\n    this.vs = gl.createShader(gl.VERTEX_SHADER);\n    gl.shaderSource(this.vs, FX_VERTEX);\n    gl.compileShader(this.vs);\n    this.programs = new Map(); // effect source -> compiled program or compile errors\n    this.passes = {};\n    for (const [name, src] of Object.entries({ adjust: FX_ADJUST, bright: FX_BRIGHT, blur: FX_BLUR, final: FX_FINAL, composite: FX_COMPOSITE, mix: FX_MIX })) {\n      const p = this.link(src);\n      if (!p.ok) throw new Error(`Internal shader \u201C${name}\u201D failed: ${p.log}`);\n      this.passes[name] = p;\n    }\n    this.srcTex = this.texture(true);\n    this.source = null;\n    this.sourceDirty = false;\n    this.targets = new Map();\n    this.glyphTex = this.texture(true);\n    this.glyphs = { key: '', count: 0, cols: 1, rows: 1, mode: 0, cellH: 80 };\n    this.palette = new Float32Array(48);\n    this.ditherTex = this.texture(false); // result of the CPU error diffusion \u2013 crisp big pixels\n    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);\n    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);\n    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));\n    this.blueTex = this.texture(false); // 64\xD764 blue-noise thresholds for blueNoise()\n    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);\n    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);\n    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);\n    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, 64, 64, 0, gl.RED, gl.UNSIGNED_BYTE, fxBlueNoise());\n    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);\n  }\n\n  // Error diffusion: the adjusted image is averaged down to the grid of big pixels, read back, dithered on\n  // the CPU and uploaded again; the effect then reads it with dithered(uv).\n  diffuse(A, p, o, colors, paper, prefix) {\n    const gl = this.gl;\n    const cell = Math.max(1, Number(p.uCell) || 1);\n    const gw = Math.max(1, Math.min(4096, Math.round(o.design.width / cell)));\n    const gh = Math.max(1, Math.min(4096, Math.round(o.design.height / cell)));\n    const G = this.target(`${prefix}grid`, gw, gh);\n    const copy = this.passes.adjust;\n    gl.useProgram(copy.program);\n    this.bindTex(0, A.tex);\n    gl.uniform1i(copy.loc('uBypass'), 1);\n    this.draw(copy, G, gw, gh);\n    if (this.gridBuf?.length !== gw * gh * 4) this.gridBuf = new Uint8Array(gw * gh * 4);\n    gl.readPixels(0, 0, gw, gh, gl.RGBA, gl.UNSIGNED_BYTE, this.gridBuf);\n    const out = fxDiffuse(this.gridBuf, gw, gh, {\n      palette: colors ? colors.map(fxHexToRgb) : null,\n      nearest: p.uNearest === true,\n      paper,\n      kernel: Number(p.uKernel) || 0,\n      strength: p.uStrength ?? 1,\n      serpentine: p.uSerpentine !== false,\n      threshold: Number(p.uThreshold) || 0,\n      levels: Number(p.uLevels) || 3,\n      modulate: Number(p.uModulate) || 0,\n      modAmount: Number(p.uModAmount) || 0,\n      modScale: (Number(p.uModScale) || 6) / cell,\n      modAngle: Number(p.uModAngle) || 0,\n      warp: Number(p.uWarp) || 0,\n      speed: Number(p.uSpeed) || 0,\n      time: o.time || 0,\n    });\n    this.bindTex(3, this.ditherTex);\n    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gw, gh, 0, gl.RGBA, gl.UNSIGNED_BYTE, out);\n    return { w: gw, h: gh };\n  }\n\n  texture(mipmap = false) {\n    const gl = this.gl;\n    // A scratch unit \u2013 binding a new texture to a unit a shader samples could create a feedback loop.\n    gl.activeTexture(gl.TEXTURE7);\n    const tex = gl.createTexture();\n    gl.bindTexture(gl.TEXTURE_2D, tex);\n    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, mipmap ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);\n    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);\n    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);\n    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);\n    return tex;\n  }\n\n  target(name, w, h, mipmap = false) {\n    const gl = this.gl;\n    let t = this.targets.get(name);\n    if (!t || t.w !== w || t.h !== h) {\n      if (t) {\n        gl.deleteTexture(t.tex);\n        gl.deleteFramebuffer(t.fbo);\n      }\n      const tex = this.texture(mipmap);\n      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);\n      const fbo = gl.createFramebuffer();\n      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);\n      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);\n      t = { tex, fbo, w, h };\n      this.targets.set(name, t);\n    }\n    return t;\n  }\n\n  link(fragSource) {\n    const gl = this.gl;\n    const fs = gl.createShader(gl.FRAGMENT_SHADER);\n    gl.shaderSource(fs, fragSource);\n    gl.compileShader(fs);\n    if (!gl.getShaderParameter(fs, gl.COMPILE_STATUS)) {\n      const log = gl.getShaderInfoLog(fs) || 'The shader didn\u2019t compile.';\n      gl.deleteShader(fs);\n      return { ok: false, log };\n    }\n    const program = gl.createProgram();\n    gl.attachShader(program, this.vs);\n    gl.attachShader(program, fs);\n    gl.bindAttribLocation(program, 0, 'aPos');\n    gl.linkProgram(program);\n    gl.deleteShader(fs);\n    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {\n      const log = gl.getProgramInfoLog(program) || 'The shader didn\u2019t link.';\n      gl.deleteProgram(program);\n      return { ok: false, log };\n    }\n    const locs = new Map();\n    const loc = name => {\n      if (!locs.has(name)) locs.set(name, gl.getUniformLocation(program, name));\n      return locs.get(name);\n    };\n    return { ok: true, program, loc };\n  }\n\n  // Compiles an effect file (cached by its source). Returns { ok } or { ok: false, log, errors: [{ line, message }] }.\n  compile(source) {\n    const cached = this.programs.get(source);\n    if (cached) {\n      this.programs.delete(source); // keep the most recently used at the end\n      this.programs.set(source, cached);\n      return cached;\n    }\n    const body = fxSanitize(source);\n    const res = this.link(FX_PRELUDE + body + (/\\bvoid\\s+main\\s*\\(/.test(body) ? '' : FX_MAIN));\n    const entry = res.ok ? res : { ok: false, log: res.log, errors: fxCompileErrors(res.log) };\n    this.programs.set(source, entry);\n    while (this.programs.size > 64) {\n      const [oldest, old] = this.programs.entries().next().value;\n      if (old.program) this.gl.deleteProgram(old.program);\n      this.programs.delete(oldest);\n    }\n    return entry;\n  }\n\n  setSource(el) {\n    this.source = el;\n    this.sourceDirty = true;\n  }\n\n  upload() {\n    const gl = this.gl;\n    const el = this.source;\n    if (!el) return false;\n    if (el instanceof HTMLVideoElement && el.readyState < 2) return false;\n    gl.bindTexture(gl.TEXTURE_2D, this.srcTex);\n    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);\n    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);\n    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, el);\n    gl.generateMipmap(gl.TEXTURE_2D);\n    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);\n    this.sourceDirty = false;\n    return true;\n  }\n\n  // Characters for glyph() \u2013 drawn once into a texture atlas (white on transparent, 16 per row).\n  setGlyphs(chars, mode = 0) {\n    const key = `${mode}\\u0001${chars.join('\\u0001')}`;\n    if (key === this.glyphs.key) return;\n    const cellW = 48;\n    const cellH = 80;\n    const cols = 16;\n    const count = Math.max(1, chars.length);\n    const rows = Math.ceil(count / cols);\n    const canvas = document.createElement('canvas');\n    canvas.width = cols * cellW;\n    canvas.height = rows * cellH;\n    const ctx = canvas.getContext('2d');\n    ctx.fillStyle = '#fff';\n    ctx.textAlign = 'center';\n    ctx.textBaseline = 'middle';\n    ctx.font = 'bold 66px \"Cascadia Mono\", Consolas, \"Courier New\", monospace';\n    chars.forEach((ch, i) => {\n      const w = ctx.measureText(ch).width || 1;\n      const sx = Math.min(1, (cellW * 0.98) / w);\n      ctx.save();\n      ctx.translate(((i % cols) + 0.5) * cellW, (Math.floor(i / cols) + 0.5) * cellH + 3);\n      ctx.scale(sx, 1);\n      ctx.fillText(ch, 0, 0);\n      ctx.restore();\n    });\n    const gl = this.gl;\n    this.bindTex(1, this.glyphTex); // unit 1 \u2013 unit 0 holds the image during the effect pass\n    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);\n    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, canvas);\n    gl.generateMipmap(gl.TEXTURE_2D);\n    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);\n    this.glyphs = { key, count: chars.length, cols, rows, mode, cellH };\n  }\n\n  // One effect: `input` (a mipmapped image) \u2192 `target` (colour + coverage). CPU dithering runs first if needed.\n  effectPass(p, effect, params, input, target, W, H, o, colors, paper, prefix) {\n    const gl = this.gl;\n    const dither = effect?.cpu === 'diffusion' ? this.diffuse(input, params, o, colors, paper, prefix) : null;\n    gl.useProgram(p.program);\n    this.bindTex(0, input.tex);\n    gl.uniform1i(p.loc('uImage'), 0);\n    gl.uniform2f(p.loc('uSize'), o.design.width, o.design.height);\n    gl.uniform2f(p.loc('uOutSize'), W, H);\n    gl.uniform1f(p.loc('uTime'), o.time || 0);\n    this.palette.fill(0);\n    (colors || ['#000000', '#ffffff']).forEach((hex, i) => this.palette.set(fxHexToRgb(hex), i * 3));\n    gl.uniform3fv(p.loc('uPal'), this.palette);\n    gl.uniform1i(p.loc('uPalN'), colors ? colors.length : 2);\n    gl.uniform1i(p.loc('uPalOriginal'), colors ? 0 : 1);\n    gl.uniform1i(p.loc('uPaperMode'), paper ? 1 : 0);\n    const charsetParam = effect?.params.find(x => x.type === 'charset');\n    if (charsetParam) {\n      const cs = FX_CHARSETS[params[charsetParam.name] ?? charsetParam.default] || FX_CHARSETS[0];\n      const text = String(params[`${charsetParam.name}Text`] || 'HOMBRESAI').replace(/\\s+/g, ' ').slice(0, 200);\n      this.setGlyphs([...(cs.chars ?? (text || 'HOMBRESAI'))], cs.mode || 0);\n    }\n    this.bindTex(1, this.glyphTex);\n    gl.uniform1i(p.loc('uGlyphs'), 1);\n    gl.uniform1i(p.loc('uGlyphCount'), charsetParam ? this.glyphs.count : 0);\n    gl.uniform1i(p.loc('uGlyphCols'), this.glyphs.cols);\n    gl.uniform1i(p.loc('uGlyphRows'), this.glyphs.rows);\n    gl.uniform1i(p.loc('uGlyphMode'), this.glyphs.mode);\n    gl.uniform1f(p.loc('uGlyphCellPx'), this.glyphs.cellH);\n    this.bindTex(3, this.ditherTex);\n    gl.uniform1i(p.loc('uDither'), 3);\n    gl.uniform2f(p.loc('uDitherSize'), dither ? dither.w : 1, dither ? dither.h : 1);\n    this.bindTex(4, this.blueTex);\n    gl.uniform1i(p.loc('uBlueNoise'), 4);\n    for (const def of effect?.params || []) {\n      const loc = p.loc(def.name);\n      if (!loc) continue;\n      const v = params[def.name] ?? def.default;\n      if (def.type === 'float') gl.uniform1f(loc, Number(v));\n      else if (def.type === 'bool') gl.uniform1i(loc, v ? 1 : 0);\n      else if (def.type === 'color') gl.uniform3fv(loc, fxHexToRgb(v));\n      else gl.uniform1i(loc, Math.round(Number(v)));\n    }\n    this.draw(p, target, W, H);\n  }\n\n  draw(pass, target, w, h) {\n    const gl = this.gl;\n    gl.useProgram(pass.program);\n    gl.bindFramebuffer(gl.FRAMEBUFFER, target ? target.fbo : null);\n    gl.viewport(0, 0, w, h);\n    gl.drawArrays(gl.TRIANGLES, 0, 3);\n  }\n\n  bindTex(unit, tex) {\n    const gl = this.gl;\n    gl.activeTexture(gl.TEXTURE0 + unit);\n    gl.bindTexture(gl.TEXTURE_2D, tex);\n  }\n\n  /**\n   * Renders one frame.\n   * o.program   \u2013 result of compile()\n   * o.effect    \u2013 parsed effect (for its params)\n   * o.params    \u2013 slider values by uniform name\n   * o.look      \u2013 { palette: ['#hex'\u2026] | null, adjust, finish, bgColor }\n   * o.out       \u2013 output size in px; o.design \u2013 design size in px (sizes in effects are measured on it)\n   * o.time      \u2013 seconds; o.refresh \u2013 re-upload the source (video frames)\n   * o.read      \u2013 return the pixels as ImageData instead of drawing on the canvas\n   * o.bypass    \u2013 show the untouched source (compare)\n   * o.targetPrefix \u2013 separate render targets (thumbnails), so the main ones aren\u2019t reallocated\n   */\n  render(o) {\n    const gl = this.gl;\n    const W = Math.max(1, Math.round(o.out.width));\n    const H = Math.max(1, Math.round(o.out.height));\n    if ((this.sourceDirty || o.refresh) && !this.upload() && this.sourceDirty) return null;\n    const look = o.look || {};\n    const adjust = { ...FX_ADJUST_DEFAULTS, ...look.adjust };\n    const finish = { ...FX_FINISH_DEFAULTS, ...look.finish };\n    const colors = look.palette && look.palette.length >= 2 ? look.palette.slice(0, 16) : null;\n    const params = o.params || {};\n    const paper = !o.bypass && params.uPaper === true;\n    const P = o.targetPrefix || '';\n\n    // 1. source \u2192 adjusted image (mipmapped, so effects can average cells cheaply)\n    const A = this.target(`${P}adjust`, W, H, true);\n    const ad = this.passes.adjust;\n    gl.useProgram(ad.program);\n    this.bindTex(0, this.srcTex);\n    gl.uniform1i(ad.loc('uSrc'), 0);\n    gl.uniform1f(ad.loc('uBrightness'), adjust.brightness * 0.5);\n    gl.uniform1f(ad.loc('uContrast'), adjust.contrast >= 0 ? 1 + adjust.contrast * 3 : 1 + adjust.contrast);\n    gl.uniform1f(ad.loc('uSaturation'), adjust.saturation);\n    gl.uniform1f(ad.loc('uGamma'), Math.max(0.05, adjust.gamma));\n    gl.uniform1i(ad.loc('uInvert'), adjust.invert ? 1 : 0);\n    gl.uniform1i(ad.loc('uBypass'), o.bypass ? 1 : 0);\n    this.draw(ad, A, W, H);\n    gl.bindTexture(gl.TEXTURE_2D, A.tex);\n    gl.generateMipmap(gl.TEXTURE_2D);\n\n    // 2. the effect itself, then the effects stacked on top \u2013 each one works on the result so far\n    const F = this.target(`${P}effect`, W, H);\n    let bg = colors ? fxHexToRgb(paper ? colors[colors.length - 1] : colors[0]) : [0, 0, 0];\n    if (/^#[0-9a-f]{6}$/i.test(finish.bg)) bg = fxHexToRgb(finish.bg);\n    const transparent = finish.bg === 'transparent' && !o.bypass;\n    let ink = F;\n    if (o.bypass || !o.program?.ok) {\n      // compare mode: the original image, no effect\n      const copy = this.passes.adjust;\n      gl.useProgram(copy.program);\n      this.bindTex(0, A.tex);\n      gl.uniform1i(copy.loc('uBypass'), 1);\n      this.draw(copy, F, W, H);\n    } else {\n      this.effectPass(o.program, o.effect, params, A, F, W, H, o, colors, paper, P);\n      (o.layers || []).forEach((layer, i) => {\n        // flatten the result so far over the background into a full (mipmapped) image for the next effect\n        const C = this.target(`${P}stack${i % 2}`, W, H, true);\n        const comp = this.passes.composite;\n        gl.useProgram(comp.program);\n        this.bindTex(0, ink.tex);\n        gl.uniform1i(comp.loc('uTex'), 0);\n        gl.uniform3fv(comp.loc('uBg'), bg);\n        this.draw(comp, C, W, H);\n        gl.bindTexture(gl.TEXTURE_2D, C.tex);\n        gl.generateMipmap(gl.TEXTURE_2D);\n        const L = this.target(`${P}layer${i % 2}`, W, H);\n        const lp = layer.params || {};\n        this.effectPass(layer.program, layer.effect, lp, C, L, W, H, o, colors, lp.uPaper === true, P);\n        ink = L;\n      });\n    }\n\n    // 3. glow\n    let bloom = null;\n    if (!o.bypass && finish.glow > 0.001) {\n      const bw = Math.max(1, Math.ceil(W / 4));\n      const bh = Math.max(1, Math.ceil(H / 4));\n      const B1 = this.target(`${P}bloom1`, bw, bh);\n      const B2 = this.target(`${P}bloom2`, bw, bh);\n      const br = this.passes.bright;\n      gl.useProgram(br.program);\n      this.bindTex(0, ink.tex);\n      gl.uniform1i(br.loc('uTex'), 0);\n      gl.uniform2f(br.loc('uTexel'), 1 / W, 1 / H);\n      gl.uniform3fv(br.loc('uBg'), bg);\n      gl.uniform1i(br.loc('uTransparent'), transparent ? 1 : 0);\n      gl.uniform1f(br.loc('uThreshold'), finish.glowThreshold);\n      this.draw(br, B1, bw, bh);\n      const radius = (finish.glowSize * W) / o.design.width / 4; // in bloom texels\n      const passes = radius > 6 ? 2 : 1;\n      const step = radius / (3.23 * Math.sqrt(passes));\n      const bl = this.passes.blur;\n      gl.useProgram(bl.program);\n      gl.uniform1i(bl.loc('uTex'), 0);\n      for (let i = 0; i < passes; i++) {\n        this.bindTex(0, B1.tex);\n        gl.uniform2f(bl.loc('uDir'), step / bw, 0);\n        this.draw(bl, B2, bw, bh);\n        this.bindTex(0, B2.tex);\n        gl.uniform2f(bl.loc('uDir'), 0, step / bh);\n        this.draw(bl, B1, bw, bh);\n      }\n      bloom = B1;\n    }\n\n    // 4. finish \u2192 canvas (or a texture that is read back)\n    const fin = this.passes.final;\n    gl.useProgram(fin.program);\n    this.bindTex(0, ink.tex);\n    gl.uniform1i(fin.loc('uTex'), 0);\n    this.bindTex(2, bloom ? bloom.tex : ink.tex);\n    gl.uniform1i(fin.loc('uBloom'), 2);\n    gl.uniform1i(fin.loc('uHasBloom'), bloom ? 1 : 0);\n    gl.uniform1f(fin.loc('uGlow'), finish.glow);\n    gl.uniform3fv(fin.loc('uBg'), bg);\n    gl.uniform1i(fin.loc('uTransparent'), transparent ? 1 : 0);\n    gl.uniform1f(fin.loc('uScanlines'), o.bypass ? 0 : finish.scanlines);\n    gl.uniform1f(fin.loc('uVignette'), o.bypass ? 0 : finish.vignette);\n    gl.uniform1f(fin.loc('uGrain'), o.bypass ? 0 : finish.grain);\n    gl.uniform1f(fin.loc('uTime'), o.time || 0);\n    gl.uniform2f(fin.loc('uSize'), o.design.width, o.design.height);\n    gl.uniform1i(fin.loc('uFlipY'), o.read ? 1 : 0);\n    if (o.read) {\n      const R = this.target(`${P}read`, W, H);\n      this.draw(fin, R, W, H);\n      const px = new Uint8ClampedArray(W * H * 4);\n      gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px);\n      return new ImageData(px, W, H);\n    }\n    if (o.toTarget) {\n      // render the finished frame into a texture instead of the canvas, so two looks can be crossfaded\n      const T = this.target(`${P}out`, W, H);\n      this.draw(fin, T, W, H);\n      return T;\n    }\n    if (this.canvas.width !== W) this.canvas.width = W;\n    if (this.canvas.height !== H) this.canvas.height = H;\n    this.draw(fin, null, W, H);\n    return true;\n  }\n\n  // Crossfade two finished frames (from render({toTarget:true})) onto the canvas, A\u2192B by t (0..1).\n  blend(a, b, t, out) {\n    const gl = this.gl;\n    const W = Math.max(1, Math.round(out.width));\n    const H = Math.max(1, Math.round(out.height));\n    const m = this.passes.mix;\n    gl.useProgram(m.program);\n    this.bindTex(0, a.tex);\n    gl.uniform1i(m.loc('uA'), 0);\n    this.bindTex(2, b.tex);\n    gl.uniform1i(m.loc('uB'), 2);\n    gl.uniform1f(m.loc('uT'), t);\n    if (this.canvas.width !== W) this.canvas.width = W;\n    if (this.canvas.height !== H) this.canvas.height = H;\n    this.draw(m, null, W, H);\n    return true;\n  }\n}\n\n// Design size: the long side is FX_DESIGN_LONG, the short side keeps the aspect ratio of the source.\nfunction fxDesignSize(w, h) {\n  const s = FX_DESIGN_LONG / Math.max(w || 1, h || 1);\n  return { width: Math.max(16, Math.round((w || 1) * s)), height: Math.max(16, Math.round((h || 1) * s)) };\n}\n" };
     }
   });
 
@@ -3136,6 +3328,20 @@
         const VIDEO_RATIOS = ["16:9", "9:16"];
         const VIDEO_RESOLUTIONS = ["360p", "720p", "1080p", "4k"];
         const REF_ROLES = [o("auto", "Auto", ""), o("character", "Character"), o("object", "Object / product"), o("style", "Style"), o("scene", "Scene"), o("pose", "Pose"), o("edit", "Edit this")];
+        const SITE_TYPES = [o("restaurant", "Restaurant & caf\xE9"), o("band", "Band & artist"), o("portfolio", "Portfolio"), o("agency", "Agency & studio"), o("product", "Product launch"), o("event", "Event & festival"), o("local", "Local services"), o("personal", "Personal & CV"), o("custom", "Custom")];
+        const SITE_LANGS = [o("cs", "Czech"), o("en", "English"), o("sk", "Slovak"), o("de", "German"), o("pl", "Polish"), o("fr", "French"), o("es", "Spanish"), o("it", "Italian")];
+        const SITE_STYLES = [o("editorial", "Editorial minimal"), o("cinematic", "Dark cinematic"), o("swiss", "Swiss grid"), o("organic", "Warm organic"), o("luxury", "Luxury serif"), o("brutalist", "Bold brutalist"), o("playful", "Playful colour"), o("tech", "Tech gradient")];
+        const SITE_MOTION = [o("none", "None"), o("subtle", "Subtle"), o("rich", "Rich")];
+        const SITE_CODERS = [
+          o("claude", "Claude Code"),
+          o("claude:fable", "Claude Code \xB7 Fable"),
+          o("claude:opus", "Claude Code \xB7 Opus"),
+          o("claude:sonnet", "Claude Code \xB7 Sonnet"),
+          o("codex", "Codex CLI"),
+          o("gemini:gemini-pro-latest", "Gemini Pro"),
+          o("gemini:gemini-flash-latest", "Gemini Flash"),
+          o("free", "Free open model")
+        ];
         const find = (list3, id) => list3.find((x) => String(x.id) === String(id));
         const textOf = (list3, id) => find(list3, id)?.text || "";
         const labelOf = (list3, id) => find(list3, id)?.label || "";
@@ -3155,6 +3361,9 @@
         const opts = (arr) => arr.map((x) => typeof x === "object" ? { value: String(x.id), label: x.label } : { value: String(x), label: String(x) });
         const SPEC_IN = [{ id: "in", type: "spec", multi: true, label: "in" }];
         const SPEC_OUT = [{ id: "out", type: "spec", label: "out" }];
+        const SITE_IN = [{ id: "in", type: "site", multi: true, label: "in" }];
+        const SITE_OUT = [{ id: "out", type: "site", label: "out" }];
+        const slug = (s) => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
         const CATEGORIES = [
           { id: "input", label: "Prompt & references" },
           { id: "camera", label: "Camera" },
@@ -3164,6 +3373,7 @@
           { id: "subject", label: "Subject" },
           { id: "motion", label: "Motion (video)" },
           { id: "audio", label: "Sound (video)" },
+          { id: "web", label: "Website" },
           { id: "output", label: "Generate" },
           { id: "utility", label: "Utility" }
         ];
@@ -3514,12 +3724,95 @@
           note: {
             title: "Note",
             category: "utility",
-            kinds: ["image", "video"],
+            kinds: ["image", "video", "site"],
             inputs: [],
             outputs: [],
             help: "A comment on the canvas \u2013 it is not sent anywhere.",
             fields: [{ id: "text", label: "Note", type: "textarea", rows: 3, default: "" }],
             chips: () => []
+          },
+          site_brief: {
+            title: "Site brief",
+            category: "web",
+            kinds: ["site"],
+            inputs: SITE_IN,
+            outputs: SITE_OUT,
+            help: "What the website is: its name, type, language, pages and story. Every website graph starts with it.",
+            fields: [
+              { id: "name", label: "Name", type: "text", default: "", placeholder: "Bistro Vltava" },
+              { id: "type", label: "Site type", type: "select", options: opts(SITE_TYPES), default: "restaurant" },
+              { id: "lang", label: "Language", type: "select", options: opts(SITE_LANGS), default: "cs" },
+              { id: "pages", label: "Pages", type: "text", default: "", placeholder: "empty = the pages of the site type" },
+              { id: "description", label: "About", type: "textarea", rows: 4, default: "", placeholder: "Who it is, what they offer, for whom, what makes them different\u2026" },
+              { id: "url", label: "Domain", type: "text", default: "", placeholder: "https://bistrovltava.cz" }
+            ],
+            build: (v) => ({ site: { name: clean(v.name), type: v.type, lang: v.lang, pages: clean(v.pages), description: clean(v.description), url: clean(v.url) } }),
+            chips: (v) => [clean(v.name).slice(0, 24) || "no name", labelOf(SITE_TYPES, v.type), String(v.lang || "").toUpperCase()]
+          },
+          site_content: {
+            title: "Facts & content",
+            category: "web",
+            kinds: ["site"],
+            inputs: SITE_IN,
+            outputs: SITE_OUT,
+            help: "Real facts the site must use \u2013 address, hours, prices, menu, team, contacts, social links. The AI never invents them.",
+            fields: [{ id: "text", label: "Facts", type: "textarea", rows: 6, default: "", placeholder: "Address: \u2026\nOpen: Tue\u2013Sun 11\u201322\nPhone: \u2026" }],
+            build: (v) => clean(v.text) ? { site: { content: [clean(v.text)] } } : {},
+            chips: (v) => [clean(v.text) ? `${clean(v.text).split("\n").length} lines` : "empty"]
+          },
+          site_style: {
+            title: "Look & feel",
+            category: "web",
+            kinds: ["site"],
+            inputs: SITE_IN,
+            outputs: SITE_OUT,
+            help: "The art direction: style, brand colours, fonts and how much motion.",
+            fields: [
+              { id: "style", label: "Style", type: "select", options: opts(SITE_STYLES), default: "editorial" },
+              { id: "colors", label: "Brand colours", type: "text", default: "", placeholder: "#0f0f0f, #f3efe6, #3b5bdb" },
+              { id: "fonts", label: "Fonts", type: "text", default: "", placeholder: "e.g. Fraunces + Inter (optional)" },
+              { id: "motion", label: "Motion", type: "select", options: opts(SITE_MOTION), default: "subtle" },
+              { id: "notes", label: "Notes", type: "textarea", rows: 3, default: "", placeholder: "Anything about the look \u2013 references, what to avoid\u2026" }
+            ],
+            build: (v) => ({ site: { style: v.style, colors: clean(v.colors), fonts: clean(v.fonts), motion: v.motion, styleNotes: clean(v.notes) } }),
+            chips: (v) => [labelOf(SITE_STYLES, v.style), v.motion !== "subtle" ? `${labelOf(SITE_MOTION, v.motion)} motion` : null]
+          },
+          site_effect: {
+            title: "Live effect",
+            category: "web",
+            kinds: ["site"],
+            inputs: SITE_IN,
+            outputs: SITE_OUT,
+            help: "An effect from Effects rendered live (WebGL) over the hero image of the website. Without WebGL the plain image shows.",
+            fields: [{ id: "effect", label: "Effect", type: "effect", default: "" }],
+            build: (v) => clean(v.effect) ? { site: { effect: clean(v.effect) } } : {},
+            chips: (v) => [clean(v.effect).replace(/^custom\//, "") || "none"]
+          },
+          site_onesto: {
+            title: "Onesto editing",
+            category: "web",
+            kinds: ["site"],
+            inputs: SITE_IN,
+            outputs: SITE_OUT,
+            help: "Lets the client edit texts, images and lists in Onesto: the coder marks them with data-edit, hombresai adds the connect script and exports the page schemas.",
+            fields: [
+              { id: "enabled", label: "Editable in Onesto", type: "toggle", default: true },
+              { id: "origin", label: "Onesto address", type: "text", default: "", placeholder: "https://onesto.example.com" },
+              { id: "siteKey", label: "Website key", type: "text", default: "", placeholder: "from Nastaven\xED webu (optional now)" }
+            ],
+            build: (v) => ({ site: { onesto: { enabled: v.enabled !== false, origin: clean(v.origin), siteKey: clean(v.siteKey) } } }),
+            chips: (v) => [v.enabled === false ? "off" : clean(v.siteKey) ? "connected" : "on"]
+          },
+          site_form: {
+            title: "Contact form",
+            category: "web",
+            kinds: ["site"],
+            inputs: SITE_IN,
+            outputs: SITE_OUT,
+            help: "The inquiry form posts to Web3Forms. Without a key the form gets a placeholder the client fills in later.",
+            fields: [{ id: "web3forms", label: "Web3Forms key", type: "text", default: "", placeholder: "access key (optional)" }],
+            build: (v) => ({ site: { web3forms: clean(v.web3forms) } }),
+            chips: (v) => [clean(v.web3forms) ? "Web3Forms" : "placeholder key"]
           },
           generate_image: {
             title: "Generate image",
@@ -3561,6 +3854,20 @@
               const free = VIDEO_MODELS.find((m) => m.id === v.model && m.free);
               return [free && free.label.replace(/ \(.*$/, ""), v.ratio, !free && v.resolution, `${v.duration} s`].filter(Boolean);
             }
+          },
+          build_site: {
+            title: "Build website",
+            category: "output",
+            kinds: ["site"],
+            output: "site",
+            inputs: [{ id: "brief", type: "site", multi: true, label: "brief" }, { id: "assets", type: "image", multi: true, label: "images" }],
+            outputs: [],
+            help: "Builds the website: the connected images go into img/ (the first one is the hero), then the AI coder writes every page. The site opens in the Web studio.",
+            fields: [
+              { id: "coder", label: "AI coder", type: "select", options: opts(SITE_CODERS), default: "claude" },
+              { id: "siteId", label: "Website", type: "hidden", default: "" }
+            ],
+            chips: (v) => [labelOf(SITE_CODERS, v.coder)]
           }
         };
         const isOutput = (type) => Boolean(NODE_TYPES[type]?.output);
@@ -3666,7 +3973,7 @@
           const graph = {
             id: String(g.id || `g${uid()}`).replace(/[^\w-]/g, "").slice(0, 40) || `g${uid()}`,
             name: String(g.name || "Untitled").slice(0, 80),
-            kind: g.kind === "video" ? "video" : "image",
+            kind: ["video", "site"].includes(g.kind) ? g.kind : "image",
             nodes,
             edges: [],
             formats: { prose: g.formats?.prose !== false, xml: g.formats?.xml !== false, json: g.formats?.json !== false, markdown: g.formats?.markdown !== false },
@@ -3692,20 +3999,97 @@
         function outputNodes(graph) {
           return graph.nodes.filter((n) => isOutput(n.type)).sort(byPosition);
         }
-        function upstream(graph, target) {
+        function upstream(graph, target, portType = "spec") {
           const byId = new Map(graph.nodes.map((n) => [n.id, n]));
           const order = [];
           const seen = /* @__PURE__ */ new Set();
           const visit = (id) => {
             if (seen.has(id)) return;
             seen.add(id);
-            const parents = graph.edges.filter((e) => e.to.node === id && portOf(byId.get(id)?.type, "in", e.to.port)?.type === "spec").map((e) => byId.get(e.from.node)).filter(Boolean).sort(byPosition);
+            const parents = graph.edges.filter((e) => e.to.node === id && portOf(byId.get(id)?.type, "in", e.to.port)?.type === portType).map((e) => byId.get(e.from.node)).filter(Boolean).sort(byPosition);
             for (const p of parents) visit(p.id);
             order.push(id);
           };
           if (target) visit(target.id);
-          else graph.nodes.filter((n) => NODE_TYPES[n.type]?.build).sort(byPosition).forEach((n) => visit(n.id));
+          else graph.nodes.filter((n) => NODE_TYPES[n.type]?.build && NODE_TYPES[n.type].outputs.some((p) => p.type === portType)).sort(byPosition).forEach((n) => visit(n.id));
           return order.map((id) => byId.get(id)).filter((n) => n && n !== target && NODE_TYPES[n.type]?.build);
+        }
+        function compileSite(g, target) {
+          const nodes = upstream(g, target, "site");
+          const site = {};
+          const chips = [];
+          for (const n of nodes) {
+            const t = NODE_TYPES[n.type];
+            const r = t.build(n.values || {}) || {};
+            if (r.site) merge(site, r.site);
+            chips.push(...t.chips?.(n.values || {}) || []);
+          }
+          const warnings = [];
+          if (!site.name) warnings.push("Connect a Site brief node with the website\u2019s name.");
+          const used = new Set(nodes.map((n) => n.id));
+          const loose = target ? g.nodes.filter((n) => NODE_TYPES[n.type]?.kinds.includes("site") && NODE_TYPES[n.type].build && !used.has(n.id)).length : 0;
+          if (loose) warnings.push(`${loose} website ${loose === 1 ? "node isn\u2019t" : "nodes aren\u2019t"} connected to \u201CBuild website\u201D and ${loose === 1 ? "is" : "are"} left out.`);
+          const markdown = siteSummary(site, target ? target.values : null);
+          const json = JSON.stringify(site, null, 2);
+          return {
+            kind: "site",
+            target: target ? target.id : null,
+            prompt: markdown,
+            addition: "",
+            parts: { base: site.name || "", prose: markdown, xml: "", json, markdown },
+            spec: site,
+            site,
+            settings: target ? { ...target.values } : null,
+            inputs: imageInputs(g, target),
+            chips: [...new Set(chips.filter(Boolean))],
+            warnings,
+            nodes: nodes.map((n) => n.id)
+          };
+        }
+        function siteFields(site = {}, values = {}) {
+          const [coder, ...model] = String(values?.coder || "claude").split(":");
+          const names = String(site.pages || "").split(/[,\n]/).map(clean).filter(Boolean).slice(0, 20);
+          const pages = names.map((name, i) => ({ id: i === 0 ? "index" : slug(name) || `page-${i + 1}`, name }));
+          const effect = clean(site.effect);
+          return {
+            name: clean(site.name),
+            type: site.type || "custom",
+            lang: site.lang || "cs",
+            url: clean(site.url),
+            brief: {
+              description: clean(site.description),
+              content: (Array.isArray(site.content) ? site.content : [site.content]).map(clean).filter(Boolean).join("\n\n"),
+              pages,
+              style: site.style || "editorial",
+              styleNotes: clean(site.styleNotes),
+              colors: clean(site.colors),
+              fonts: clean(site.fonts),
+              motion: site.motion || "subtle",
+              web3forms: clean(site.web3forms),
+              effect: effect ? { id: effect, name: effect.replace(/^custom\//, "") } : null
+            },
+            onesto: site.onesto ? { enabled: site.onesto.enabled !== false, origin: clean(site.onesto.origin), siteKey: clean(site.onesto.siteKey) } : { enabled: true, origin: "", siteKey: "" },
+            coder: { id: coder || "claude", model: model.join(":") }
+          };
+        }
+        function siteSummary(site, values) {
+          const f = siteFields(site, values || {});
+          const b = f.brief;
+          const lines = [`# ${f.name || "Untitled website"}`, ""];
+          lines.push(`- **Type:** ${labelOf(SITE_TYPES, f.type) || f.type}`);
+          lines.push(`- **Language:** ${labelOf(SITE_LANGS, f.lang) || f.lang}`);
+          lines.push(`- **Pages:** ${b.pages.length ? b.pages.map((p) => p.name).join(", ") : "the pages of the site type"}`);
+          if (f.url) lines.push(`- **Domain:** ${f.url}`);
+          lines.push(`- **Style:** ${labelOf(SITE_STYLES, b.style) || b.style}${b.motion ? ` \xB7 ${labelOf(SITE_MOTION, b.motion)} motion` : ""}`);
+          if (b.colors) lines.push(`- **Colours:** ${b.colors}`);
+          if (b.fonts) lines.push(`- **Fonts:** ${b.fonts}`);
+          if (b.effect) lines.push(`- **Live effect:** ${b.effect.name}`);
+          lines.push(`- **Onesto:** ${f.onesto.enabled ? f.onesto.siteKey ? "editable, connected" : "editable (connect it in the Web studio)" : "off"}`);
+          if (values) lines.push(`- **AI coder:** ${labelOf(SITE_CODERS, values.coder) || values.coder}`);
+          if (b.description) lines.push("", "## About", b.description);
+          if (b.content) lines.push("", "## Facts & content", b.content);
+          if (b.styleNotes) lines.push("", "## Look notes", b.styleNotes);
+          return lines.join("\n");
         }
         function imageInputs(graph, target) {
           const byId = new Map(graph.nodes.map((n) => [n.id, n]));
@@ -3727,7 +4111,8 @@
           const outputs = outputNodes(g);
           const ownKind = outputs.find((n) => NODE_TYPES[n.type].output === (g.kind || "image"));
           const target = options.target === null ? null : (options.target ? g.nodes.find((n) => n.id === options.target) : ownKind || outputs[0]) || null;
-          const kind = options.only || (target ? NODE_TYPES[target.type].output === "video" ? "video" : "image" : g.kind || "image");
+          if (target ? NODE_TYPES[target.type].output === "site" : options.target !== null && g.kind === "site") return compileSite(g, target);
+          const kind = options.only || (target ? NODE_TYPES[target.type].output === "video" ? "video" : "image" : g.kind === "video" ? "video" : "image");
           const skip = new Set(options.skip || []);
           const nodes = upstream(g, target).filter((n) => !skip.has(n.type) && (!options.only || NODE_TYPES[n.type].kinds.includes(options.only)));
           const spec = {};
@@ -3788,7 +4173,7 @@
           const formats = { ...{ prose: true, xml: true, json: true, markdown: true }, ...g.formats || {}, ...options.formats || {} };
           const parts = { base, prose: sentences.join(" "), xml, json, markdown };
           const used = new Set(outputs.flatMap((out) => upstream(g, out)).map((n) => n.id));
-          const unconnected = target ? g.nodes.filter((n) => NODE_TYPES[n.type]?.build && !used.has(n.id)).length : 0;
+          const unconnected = target ? g.nodes.filter((n) => NODE_TYPES[n.type]?.build && NODE_TYPES[n.type].outputs.some((p) => p.type === "spec") && !used.has(n.id)).length : 0;
           if (unconnected) warnings.push(`${unconnected} ${unconnected === 1 ? "node isn\u2019t" : "nodes aren\u2019t"} connected to \u201C${NODE_TYPES[target.type].title}\u201D and ${unconnected === 1 ? "is" : "are"} left out.`);
           return {
             kind,
@@ -3947,6 +4332,20 @@ ${pad}</${rootName}>`;
               ["au", "audio", 600, 300, { ambience: "soft rain, distant traffic", music: "none" }],
               ["gv", "generate_video", 920, 160, { ratio: "16:9", resolution: "720p", duration: "6" }]
             ], [["p", "l"], ["l", "gi", "spec"], ["p", "m"], ["m", "au"], ["au", "gv", "spec"], ["gi", "gv", "first", "image"]])
+          },
+          {
+            id: "website",
+            name: "Website \xB7 AI built",
+            kind: "site",
+            build: () => template("Website \xB7 AI built", "site", [
+              ["b", "site_brief", 0, 0, { name: "Bistro Vltava", type: "restaurant", lang: "cs", description: "A modern Czech bistro by the river in Prague \u2013 a seasonal lunch menu, natural wines and a terrace with a view of the castle." }],
+              ["c", "site_content", 0, 470, { text: "Address: [adresa]\nOpen: Tue\u2013Sun 11:00\u201322:00\nPhone: [telefon]\nE-mail: [e-mail]\nInstagram: [instagram]" }],
+              ["s", "site_style", 330, 0, { style: "editorial", colors: "#14110f, #f4efe6, #5b6b4e", motion: "subtle" }],
+              ["o", "site_onesto", 330, 430, { enabled: true }],
+              ["p", "prompt", 660, 430, { text: "Atmospheric interior of a modern riverside bistro at golden hour, set tables, warm light, editorial food-magazine photography, no text" }],
+              ["gi", "generate_image", 990, 430, { ratio: "16:9", size: "2K", count: "1" }],
+              ["w", "build_site", 1320, 140, { coder: "claude" }]
+            ], [["b", "w", "brief"], ["c", "w", "brief"], ["s", "w", "brief"], ["o", "w", "brief"], ["p", "gi", "spec"], ["gi", "w", "assets", "image"]])
           }
         ];
         return {
@@ -3955,6 +4354,13 @@ ${pad}</${rootName}>`;
           CATEGORIES,
           TEMPLATES,
           VIDEO_MODELS,
+          SITE_TYPES,
+          SITE_LANGS,
+          SITE_STYLES,
+          SITE_MOTION,
+          SITE_CODERS,
+          siteFields,
+          siteSummary,
           newGraph,
           newNode,
           defaults,
@@ -4645,6 +5051,7 @@ Updated ${c.updatedAt} in ${(c.tookMs / 1e3).toFixed(0)} s.`);
       var PUBLIC_DIR = path.join(ROOT, "public");
       var LEGACY_OUTPUT_DIR = path.join(ROOT, "output");
       var DATA_DIR = (() => {
+        if (define_process_env_default.HOMBRESAI_DATA_DIR) return path.resolve(define_process_env_default.HOMBRESAI_DATA_DIR);
         const dir = path.join(os.homedir(), ".hombresai");
         const legacy = path.join(os.homedir(), ".myhighsfield");
         if (!fs.existsSync(dir) && fs.existsSync(legacy)) {
@@ -4831,7 +5238,19 @@ Return only the final prompt: no title, no surrounding quotes, no markdown, no e
         mp4: "video/mp4",
         m4v: "video/mp4",
         webm: "video/webm",
-        mov: "video/quicktime"
+        mov: "video/quicktime",
+        // website files (Web studio previews)
+        htm: "text/html; charset=utf-8",
+        mjs: "text/javascript; charset=utf-8",
+        xml: "application/xml; charset=utf-8",
+        webmanifest: "application/manifest+json; charset=utf-8",
+        map: "application/json; charset=utf-8",
+        md: "text/markdown; charset=utf-8",
+        woff: "font/woff",
+        woff2: "font/woff2",
+        ttf: "font/ttf",
+        otf: "font/otf",
+        pdf: "application/pdf"
       };
       var EXT_BY_MIME = {
         "image/png": "png",
@@ -4843,7 +5262,7 @@ Return only the final prompt: no title, no surrounding quotes, no markdown, no e
         "image/heic": "heic",
         "image/heif": "heif"
       };
-      var CSP = "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+      var CSP = "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-src 'self' http://*.localhost:*; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
       var sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
       var pad = (n) => String(n).padStart(2, "0");
       var localDay = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -6768,7 +7187,8 @@ ${base}
         const graph = await resolveGraph(body);
         const outputs = NodesCore.outputNodes(graph);
         const node = body.target ? graph.nodes.find((n) => n.id === body.target) : outputs.find((n) => NodesCore.NODE_TYPES[n.type].output === graph.kind) || outputs[0];
-        if (!node || !NodesCore.NODE_TYPES[node.type]?.output) throw httpError(400, "The graph has no Generate image or Generate video node.");
+        if (!node || !NodesCore.NODE_TYPES[node.type]?.output) throw httpError(400, "The graph has no Generate image, Generate video or Build website node.");
+        if (NodesCore.NODE_TYPES[node.type].output === "site") return runSiteNode(graph, node);
         const opts = compileOptions(body);
         if (NodesCore.NODE_TYPES[node.type].output === "video") {
           if (typeof runVideoNode !== "function") throw httpError(501, "Video generation isn\u2019t available yet.");
@@ -8204,8 +8624,1600 @@ ${base}
           nodes: { graphId: graph.id, name: graph.name, chips: c.chips }
         });
       }
+      var SITES_DIR = path.join(DATA_DIR, "sites");
+      var WEB_SKILLS_DIR = path.join(ROOT, "web-skills");
+      var SITE_KIT_DIR = path.join(ROOT, "site-kit");
+      var IS_WEB = os.homedir() === "/home/web";
+      var SITE_ID_RE = /^s[a-z0-9]{6,30}$/;
+      var SITE_TEXT_EXT = /* @__PURE__ */ new Set(["html", "htm", "css", "js", "mjs", "json", "txt", "xml", "svg", "md", "webmanifest", "map", "csv"]);
+      var SITE_TEXT_NAMES = /* @__PURE__ */ new Set(["_headers", "_redirects", "CNAME", ".htaccess"]);
+      var SITE_BINARY_EXT = /* @__PURE__ */ new Set(["png", "jpg", "jpeg", "webp", "avif", "gif", "ico", "mp4", "webm", "woff", "woff2", "ttf", "otf", "pdf"]);
+      var SITE_API_FILE_RE = /^(?:[\w-]+\/)*(?:[\w.-]+\.(?:html|css|js|json|xml|txt|svg|webmanifest)|_headers|_redirects|CNAME)$/;
+      var SITE_MAX_FILES = 800;
+      var SITE_MAX_FILE_BYTES = 25 * 1024 * 1024;
+      var SITE_MAX_TEXT_BYTES = 3 * 1024 * 1024;
+      var SITE_JOB_TIMEOUT_MS = 45 * 60 * 1e3;
+      var SITE_RATIOS = ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"];
+      var WEB_LANGS = Object.fromEntries(NodesCore.SITE_LANGS.map((l) => [l.id, l.label]));
+      var WEB_STYLES = Object.fromEntries(NodesCore.SITE_STYLES.map((s) => [s.id, s.label]));
+      var WEB_MOTION = {
+        none: "none \u2013 a calm, static page (hover states only)",
+        subtle: "subtle \u2013 quick reveals on scroll and refined hover states",
+        rich: "rich \u2013 expressive, scroll-driven motion and transitions (all of it off under reduced motion)"
+      };
+      var WEB_CLI = {
+        claude: { bin: "claude", label: "Claude Code", install: "npm install -g @anthropic-ai/claude-code", models: [["", "Default model"], ["fable", "Fable"], ["opus", "Opus"], ["sonnet", "Sonnet"], ["haiku", "Haiku"]] },
+        codex: { bin: "codex", label: "Codex CLI", install: "npm install -g @openai/codex", models: [["", "Default model"]] }
+      };
+      var WEB_GEMINI_MODELS = [["gemini-pro-latest", "Gemini Pro \u2013 best"], ["gemini-flash-latest", "Gemini Flash \u2013 fast"], ["gemini-3.1-flash-lite", "Gemini 3.1 Flash Lite \u2013 cheapest"]];
+      var WEB_CODER_IDS = /* @__PURE__ */ new Set(["claude", "codex", "gemini", "free", ...define_process_env_default.HOMBRESAI_FAKE_CODER ? ["fake"] : []]);
+      var siteJobs = /* @__PURE__ */ new Map();
+      var siteDir = (id) => path.join(SITES_DIR, id);
+      var siteWww = (id) => path.join(SITES_DIR, id, "www");
+      var siteMetaFile = (id) => path.join(SITES_DIR, id, "site.json");
+      var siteBusy = (id) => [...siteJobs.values()].some((j) => j.siteId === id && j.status === "running");
+      var cancelledError = () => Object.assign(new Error("Stopped."), { cancelled: true });
+      function sitePathOk(rel) {
+        const s = String(rel || "");
+        if (!s || s.length > 200 || s.includes("\\") || s.startsWith("/")) return false;
+        return s.split("/").every((seg) => seg && (!seg.startsWith(".") || seg === ".htaccess") && /^[\w@()+,=~ .-]+$/.test(seg) && seg !== "..");
+      }
+      function siteFile(id, rel) {
+        if (!sitePathOk(rel)) throw httpError(400, `Invalid file name \u201C${String(rel).slice(0, 60)}\u201D.`);
+        return path.join(siteWww(id), ...String(rel).split("/"));
+      }
+      var isSiteText = (rel) => SITE_TEXT_EXT.has(path.extname(rel).slice(1).toLowerCase()) || SITE_TEXT_NAMES.has(path.basename(rel));
+      async function listSiteFiles(id) {
+        const root = siteWww(id);
+        const out = [];
+        const walk = async (dir, prefix) => {
+          let entries;
+          try {
+            entries = await fsp.readdir(dir, { withFileTypes: true });
+          } catch {
+            return;
+          }
+          for (const e of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+            if (out.length >= 2e3) return;
+            if (e.name.startsWith(".") && e.name !== ".htaccess") continue;
+            const rel = prefix ? `${prefix}/${e.name}` : e.name;
+            if (e.isDirectory()) await walk(path.join(dir, e.name), rel);
+            else if (e.isFile()) {
+              const st = await fsp.stat(path.join(dir, e.name)).catch(() => null);
+              if (st) out.push({ path: rel, size: st.size, mtime: Math.round(st.mtimeMs) });
+            }
+          }
+        };
+        await walk(root, "");
+        return out;
+      }
+      async function readSiteText(id, rel) {
+        try {
+          return await fsp.readFile(siteFile(id, rel), "utf8");
+        } catch {
+          return "";
+        }
+      }
+      async function writeSiteText(id, rel, content) {
+        const file = siteFile(id, rel);
+        const buf = import_buffer.Buffer.from(String(content).replace(/\r\n?/g, "\n"), "utf8");
+        if (buf.length > SITE_MAX_TEXT_BYTES) throw httpError(413, `${rel} is too large.`);
+        await fsp.mkdir(path.dirname(file), { recursive: true });
+        await writeFileSafe(file, buf);
+      }
+      async function readSite(id) {
+        if (!SITE_ID_RE.test(String(id || ""))) throw httpError(400, "Invalid website.");
+        try {
+          return JSON.parse(await fsp.readFile(siteMetaFile(id), "utf8"));
+        } catch (err) {
+          if (err.code === "ENOENT") throw httpError(404, "That website doesn\u2019t exist (any more).");
+          throw err;
+        }
+      }
+      async function writeSite(site) {
+        site.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+        await fsp.mkdir(siteDir(site.id), { recursive: true });
+        await writeFileSafe(siteMetaFile(site.id), JSON.stringify(site, null, 1));
+        return site;
+      }
+      var webSkills = null;
+      function parseSkill(id, text) {
+        const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(text);
+        const meta2 = {};
+        if (m) {
+          let key = null;
+          for (const line of m[1].split(/\r?\n/)) {
+            const kv = /^([a-z][\w-]*):\s*(.*)$/i.exec(line);
+            if (kv) {
+              key = kv[1];
+              meta2[key] = /^[>|]-?$/.test(kv[2].trim()) ? "" : kv[2].trim();
+            } else if (key && /^\s+\S/.test(line)) {
+              meta2[key] = `${meta2[key]} ${line.trim()}`.trim();
+            }
+          }
+        }
+        return { id, meta: meta2, body: (m ? text.slice(m[0].length) : text).trim(), text };
+      }
+      async function loadWebSkills() {
+        if (webSkills) return webSkills;
+        const skills = /* @__PURE__ */ new Map();
+        let names = [];
+        try {
+          names = (await fsp.readdir(WEB_SKILLS_DIR, { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => e.name).sort();
+        } catch {
+        }
+        for (const name of names) {
+          try {
+            skills.set(name, parseSkill(name, await fsp.readFile(path.join(WEB_SKILLS_DIR, name, "SKILL.md"), "utf8")));
+          } catch {
+          }
+        }
+        webSkills = skills;
+        return skills;
+      }
+      var pageFileId = (text) => slugify(text) || "page";
+      function skillPages(skill) {
+        return String(skill?.meta.pages || "").split(",").map((s) => s.trim()).filter(Boolean).map((s) => {
+          const [id, ...rest] = s.split(":");
+          return { id: pageFileId(id), name: rest.join(":").trim() || id.trim() };
+        });
+      }
+      function skillImages(skill) {
+        const lines = String(skill?.body || "").split(/\r?\n/);
+        const start = lines.findIndex((l) => /^##\s+Imagery\b/i.test(l));
+        if (start < 0) return [];
+        const out = [];
+        for (const line of lines.slice(start + 1)) {
+          if (/^##\s/.test(line)) break;
+          const m = /^-\s*([a-z0-9-]{1,30})\s*\|\s*(\d+:\d+)\s*\|\s*(.+)$/i.exec(line.trim());
+          if (m && SITE_RATIOS.includes(m[2])) out.push({ slot: m[1].toLowerCase(), ratio: m[2], prompt: m[3].trim() });
+        }
+        return out;
+      }
+      var CUSTOM_TYPE = {
+        id: "custom",
+        label: "Custom",
+        schema: "Organization",
+        description: "Any other kind of website \u2013 describe it in your own words.",
+        pages: [{ id: "index", name: "Home" }, { id: "about", name: "About" }, { id: "contact", name: "Contact" }],
+        images: [
+          { slot: "hero", ratio: "16:9", prompt: "Hero image that captures the brand and its world, editorial photography, natural light, no text" },
+          { slot: "about", ratio: "4:5", prompt: "The people behind the brand at work, candid, warm natural light, documentary style" },
+          { slot: "detail", ratio: "4:3", prompt: "A detail that shows the quality of the work or product, close-up, soft light" }
+        ]
+      };
+      async function webTypes() {
+        const skills = await loadWebSkills();
+        const out = [];
+        for (const t of NodesCore.SITE_TYPES) {
+          if (t.id === "custom") {
+            out.push(CUSTOM_TYPE);
+            continue;
+          }
+          const s = skills.get(`web-${t.id}`);
+          if (s) out.push({ id: t.id, label: s.meta.label || t.label, description: s.meta.description || "", schema: s.meta.schema || "", pages: skillPages(s), images: skillImages(s) });
+        }
+        return out;
+      }
+      async function siteTypeInfo(type) {
+        return (await webTypes()).find((t) => t.id === type) || CUSTOM_TYPE;
+      }
+      var cliPaths = /* @__PURE__ */ new Map();
+      function findCli(name) {
+        if (IS_WEB) return null;
+        if (cliPaths.has(name)) {
+          const hit = cliPaths.get(name);
+          if (!hit || fs.existsSync(hit.args[0] || hit.cmd)) return hit;
+        }
+        const exists2 = (f) => {
+          try {
+            return fs.statSync(f).isFile();
+          } catch {
+            return false;
+          }
+        };
+        const dirs2 = (define_process_env_default.PATH || define_process_env_default.Path || "").split(path.delimiter).filter(Boolean);
+        let found = null;
+        if (process.platform === "win32") {
+          const extra = [path.join(define_process_env_default.APPDATA || path.join(os.homedir(), "AppData", "Roaming"), "npm"), path.join(os.homedir(), ".local", "bin")];
+          for (const dir of [...dirs2, ...extra]) {
+            const exe = path.join(dir, `${name}.exe`);
+            if (exists2(exe)) {
+              found = { cmd: exe, args: [] };
+              break;
+            }
+            const shim = path.join(dir, `${name}.cmd`);
+            if (!exists2(shim)) continue;
+            let text = "";
+            try {
+              text = fs.readFileSync(shim, "utf8");
+            } catch {
+              continue;
+            }
+            const exeIn = /"%dp0%\\([^"]+?\.exe)"/i.exec(text) || /"%~dp0\\([^"]+?\.exe)"/i.exec(text);
+            if (exeIn && exists2(path.join(dir, exeIn[1]))) {
+              found = { cmd: path.join(dir, exeIn[1]), args: [] };
+              break;
+            }
+            const jsIn = /"%dp0%\\([^"]+?\.[cm]?js)"/i.exec(text) || /"%~dp0\\([^"]+?\.[cm]?js)"/i.exec(text);
+            if (jsIn && exists2(path.join(dir, jsIn[1]))) {
+              found = { cmd: process.execPath, args: [path.join(dir, jsIn[1])] };
+              break;
+            }
+          }
+        } else {
+          for (const dir of [...dirs2, path.join(os.homedir(), ".local", "bin"), "/usr/local/bin", "/opt/homebrew/bin"]) {
+            const f = path.join(dir, name);
+            if (exists2(f)) {
+              found = { cmd: f, args: [] };
+              break;
+            }
+          }
+        }
+        cliPaths.set(name, found);
+        return found;
+      }
+      var CLAUDE_SESSION_ENV = /^(CLAUDECODE|CLAUDE_PID|CLAUDE_EFFORT|CLAUDE_AGENT_SDK_VERSION|CLAUDE_CODE_(ENTRYPOINT|SESSION_ID|CHILD_SESSION|CHILD_NOTES_DIR|MESSAGING_\w+|EXECPATH|SESSION_ATTENDED|SSE_PORT|ENABLE_SDK_FILE_CHECKPOINTING|QUESTION_PREVIEW_FORMAT|HOST_\w+|STARTER_\w+|EMIT_STARTUP_TIMING|STARTUP_FAILURE_RESULTS|ENABLE_TASKS))$/;
+      function cliEnv() {
+        const env = {};
+        for (const [k, v] of Object.entries(define_process_env_default)) if (!CLAUDE_SESSION_ENV.test(k)) env[k] = v;
+        env.NO_COLOR = "1";
+        return env;
+      }
+      function killTree(child) {
+        if (!child || child.exitCode !== null) return;
+        if (process.platform === "win32") spawn2("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" }).on("error", () => {
+        });
+        else child.kill("SIGTERM");
+      }
+      function runQuick(cli, args, timeoutMs) {
+        return new Promise((resolve, reject) => {
+          let child;
+          try {
+            child = spawn2(cli.cmd, [...cli.args, ...args], { windowsHide: true, env: cliEnv(), stdio: ["ignore", "pipe", "pipe"] });
+          } catch (err) {
+            reject(err);
+            return;
+          }
+          let stdout = "";
+          let stderr = "";
+          const timer = setTimeout(() => {
+            killTree(child);
+            reject(new Error("it didn\u2019t answer in time"));
+          }, timeoutMs);
+          child.stdout.on("data", (d) => {
+            stdout += d;
+          });
+          child.stderr.on("data", (d) => {
+            stderr += d;
+          });
+          child.on("error", (err) => {
+            clearTimeout(timer);
+            reject(err);
+          });
+          child.on("close", (code) => {
+            clearTimeout(timer);
+            if (code === 0) resolve({ stdout, stderr });
+            else reject(new Error((stderr || stdout).trim().split("\n").pop() || `exit code ${code}`));
+          });
+        });
+      }
+      var cliInfo = /* @__PURE__ */ new Map();
+      async function detectCli(id, refresh = false) {
+        const def = WEB_CLI[id];
+        if (IS_WEB) return { available: false, reason: "Runs only in the app on your computer, not in the web version." };
+        const hit = cliInfo.get(id);
+        if (hit && !refresh && Date.now() - hit.at < 5 * 60 * 1e3) return hit.info;
+        if (refresh) cliPaths.delete(def.bin);
+        const cli = findCli(def.bin);
+        let info;
+        if (!cli) info = { available: false, reason: `Not installed. Install it with: ${def.install}` };
+        else {
+          try {
+            const out = await runQuick(cli, ["--version"], 2e4);
+            info = { available: true, version: (out.stdout || out.stderr).trim().split("\n")[0].slice(0, 60) };
+          } catch (err) {
+            info = { available: false, reason: `Found, but it doesn\u2019t start (${String(err.message).slice(0, 120)}).` };
+          }
+        }
+        cliInfo.set(id, { at: Date.now(), info });
+        return info;
+      }
+      async function webCoders({ refresh = false } = {}) {
+        const [claude, codex] = await Promise.all([detectCli("claude", refresh), detectCli("codex", refresh)]);
+        const gemini2 = Boolean(getApiKey().key);
+        const free = Boolean(config.pollinationsKey) || hasCloudflare();
+        const list2 = [
+          { id: "claude", label: "Claude Code", kind: "cli", ...claude, note: "Writes and edits the files itself, confined to the site folder \xB7 uses your Claude plan", models: WEB_CLI.claude.models.map(([id, label]) => ({ id, label })) },
+          { id: "codex", label: "Codex CLI", kind: "cli", ...codex, note: "Writes and edits the files itself in a sandbox \xB7 uses your ChatGPT / OpenAI plan", models: WEB_CLI.codex.models.map(([id, label]) => ({ id, label })) },
+          { id: "gemini", label: "Gemini", kind: "api", available: gemini2, reason: gemini2 ? "" : "Add your Gemini API key in Settings.", note: "Your Gemini key \xB7 writes the pages in a few passes \xB7 paid per token", models: WEB_GEMINI_MODELS.map(([id, label]) => ({ id, label })) },
+          { id: "free", label: "Free open models", kind: "api", available: free, reason: free ? "" : "Add a free Pollinations key in Settings.", note: "Free (Pollinations / Cloudflare) \xB7 simpler results", models: coderModels().filter((m) => m.provider !== "gemini" && !m.svgOnly).map((m) => ({ id: m.id, label: m.label })) }
+        ];
+        if (WEB_CODER_IDS.has("fake")) list2.push({ id: "fake", label: "Test coder (offline)", kind: "api", available: true, note: "Writes a small sample site without any AI \u2013 for testing", models: [{ id: "", label: "Sample site" }] });
+        return list2;
+      }
+      var cleanText = (v, n) => String(v ?? "").replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "").trim().slice(0, n);
+      function cleanSiteUrl(v) {
+        const s = String(v || "").trim();
+        if (!s) return "";
+        let u;
+        try {
+          u = new URL(/^https?:\/\//i.test(s) ? s : `https://${s}`);
+        } catch {
+          throw httpError(400, "The domain isn\u2019t a valid address \u2013 e.g. https://bistrovltava.cz");
+        }
+        if (!["http:", "https:"].includes(u.protocol) || !u.hostname.includes(".")) throw httpError(400, "The domain isn\u2019t a valid address \u2013 e.g. https://bistrovltava.cz");
+        return `${u.origin}${u.pathname}`.replace(/\/+$/, "");
+      }
+      function cleanOrigin(v) {
+        const s = String(v || "").trim();
+        if (!s) return "";
+        try {
+          const u = new URL(s);
+          if (["http:", "https:"].includes(u.protocol)) return u.origin;
+        } catch {
+        }
+        throw httpError(400, "The Onesto address must start with https:// (or http://localhost:\u2026 while developing).");
+      }
+      function cleanSiteImage(img) {
+        if (!img || typeof img !== "object") return null;
+        const slot = slugify(img.slot || "").slice(0, 30);
+        if (!slot) return null;
+        return {
+          slot,
+          ratio: SITE_RATIOS.includes(img.ratio) ? img.ratio : "16:9",
+          prompt: cleanText(img.prompt, 1500),
+          file: sitePathOk(img.file) ? String(img.file) : "",
+          itemId: img.itemId ? cleanText(img.itemId, 60) : "",
+          width: Number.isFinite(Number(img.width)) ? Math.round(Number(img.width)) : void 0,
+          height: Number.isFinite(Number(img.height)) ? Math.round(Number(img.height)) : void 0
+        };
+      }
+      function cleanFxValues(obj, max = 40) {
+        const out = {};
+        if (!obj || typeof obj !== "object" || Array.isArray(obj)) return out;
+        for (const [k, v] of Object.entries(obj).slice(0, max)) {
+          if (!/^\w{1,40}$/.test(k)) continue;
+          if (typeof v === "number" && Number.isFinite(v)) out[k] = v;
+          else if (typeof v === "boolean") out[k] = v;
+          else if (typeof v === "string" && v.length <= 200) out[k] = v;
+        }
+        return out;
+      }
+      function cleanFxLook(look) {
+        if (!look || typeof look !== "object") return {};
+        const hexes = (list2) => Array.isArray(list2) ? list2.filter((c) => /^#[0-9a-f]{6}$/i.test(c)).slice(0, 16) : [];
+        const out = {};
+        if (typeof look.palette === "string" && /^[\w-]{1,30}$/.test(look.palette)) out.palette = look.palette;
+        if (hexes(look.custom).length >= 2) out.custom = hexes(look.custom);
+        if (hexes(look.colors).length >= 2) out.colors = hexes(look.colors);
+        if (Number.isFinite(Number(look.autoCount))) out.autoCount = Math.max(2, Math.min(16, Math.round(Number(look.autoCount))));
+        if (look.adjust) out.adjust = cleanFxValues(look.adjust, 12);
+        if (look.finish) out.finish = cleanFxValues(look.finish, 12);
+        return out;
+      }
+      function cleanSiteFields(input = {}, base = {}) {
+        const b = input.brief && typeof input.brief === "object" ? input.brief : {};
+        const old = base.brief || {};
+        const pick = (k, n) => b[k] !== void 0 ? cleanText(b[k], n) : old[k] ?? "";
+        let pages = old.pages || [];
+        if (Array.isArray(b.pages)) {
+          const seen = /* @__PURE__ */ new Set();
+          pages = b.pages.slice(0, 20).map((p, i) => {
+            const name = cleanText(typeof p === "string" ? p : p?.name || p?.id, 60);
+            let id = i === 0 ? "index" : pageFileId(typeof p === "object" && p?.id ? p.id : name);
+            if (id === "index" && i > 0) id = pageFileId(name) === "index" ? `page-${i + 1}` : pageFileId(name);
+            while (seen.has(id)) id = `${id}-${i + 1}`;
+            seen.add(id);
+            return name ? { id, name } : null;
+          }).filter(Boolean);
+        }
+        let effect = old.effect || null;
+        if (b.effect === null || b.effect === "") effect = null;
+        else if (b.effect && typeof b.effect === "object" && /^(custom\/)?[\w-]{1,60}$/.test(String(b.effect.id || ""))) {
+          effect = {
+            id: String(b.effect.id),
+            name: cleanText(b.effect.name || String(b.effect.id).replace(/^custom\//, ""), 80),
+            params: cleanFxValues(b.effect.params, 60),
+            look: cleanFxLook(b.effect.look),
+            preset: b.effect.preset ? cleanText(b.effect.preset, 80) : ""
+          };
+        }
+        let onesto = base.onesto || { enabled: true, origin: "", siteKey: "" };
+        if (input.onesto && typeof input.onesto === "object") {
+          const key = String(input.onesto.siteKey ?? onesto.siteKey ?? "").trim();
+          if (key && !/^[A-Za-z0-9_-]{16,24}$/.test(key)) throw httpError(400, "The Onesto website key has 16\u201324 letters, digits, \u201C-\u201D or \u201C_\u201D \u2013 copy it from Nastaven\xED webu in Onesto.");
+          onesto = {
+            enabled: input.onesto.enabled !== void 0 ? input.onesto.enabled !== false : onesto.enabled !== false,
+            origin: input.onesto.origin !== void 0 ? cleanOrigin(input.onesto.origin) : onesto.origin || "",
+            siteKey: key
+          };
+        }
+        let coder = base.coder || { id: "claude", model: "" };
+        if (input.coder && typeof input.coder === "object") {
+          coder = { id: WEB_CODER_IDS.has(input.coder.id) ? input.coder.id : "claude", model: cleanText(input.coder.model, 60).replace(/[^\w.:/@-]/g, "") };
+        }
+        return {
+          name: input.name !== void 0 ? cleanText(input.name, 80) : base.name || "",
+          type: input.type !== void 0 ? NodesCore.SITE_TYPES.some((t) => t.id === input.type) ? input.type : "custom" : base.type || "custom",
+          lang: input.lang !== void 0 ? WEB_LANGS[input.lang] ? input.lang : "cs" : base.lang || "cs",
+          url: input.url !== void 0 ? cleanSiteUrl(input.url) : base.url || "",
+          brief: {
+            description: pick("description", 6e3),
+            content: pick("content", 15e3),
+            pages,
+            style: WEB_STYLES[b.style] ? b.style : old.style || "editorial",
+            styleNotes: pick("styleNotes", 2e3),
+            colors: pick("colors", 200),
+            fonts: pick("fonts", 200),
+            motion: WEB_MOTION[b.motion] ? b.motion : old.motion || "subtle",
+            web3forms: pick("web3forms", 80),
+            effect
+          },
+          onesto,
+          coder,
+          images: Array.isArray(input.images) ? input.images.slice(0, 24).map(cleanSiteImage).filter(Boolean) : base.images || []
+        };
+      }
+      var latestSiteJob = (id) => [...siteJobs.values()].filter((j) => j.siteId === id).sort((a, b) => b.started - a.started)[0] || null;
+      var siteLocks = /* @__PURE__ */ new Map();
+      function withSiteLock(id, fn) {
+        const run = (siteLocks.get(id) || Promise.resolve()).then(fn);
+        const tail = run.catch(() => {
+        });
+        siteLocks.set(id, tail);
+        tail.then(() => {
+          if (siteLocks.get(id) === tail) siteLocks.delete(id);
+        });
+        return run;
+      }
+      async function handleSitesList() {
+        await fsp.mkdir(SITES_DIR, { recursive: true });
+        const sites = [];
+        for (const e of await fsp.readdir(SITES_DIR, { withFileTypes: true })) {
+          if (!e.isDirectory() || !SITE_ID_RE.test(e.name)) continue;
+          try {
+            const s = JSON.parse(await fsp.readFile(siteMetaFile(e.name), "utf8"));
+            sites.push({ id: s.id, name: s.name, type: s.type, lang: s.lang, url: s.url, pages: s.pages || 0, thumb: (s.images || []).find((i) => i.file)?.file || "", building: siteBusy(s.id), createdAt: s.createdAt, updatedAt: s.updatedAt });
+          } catch {
+          }
+        }
+        sites.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+        return { sites };
+      }
+      async function handleSiteCreate(body) {
+        const fields = cleanSiteFields(body, {});
+        if (!fields.name) throw httpError(400, "Give the website a name.");
+        if (!fields.brief.pages.length) fields.brief.pages = (await siteTypeInfo(fields.type)).pages;
+        if (!Array.isArray(body.images)) fields.images = (await siteTypeInfo(fields.type)).images.map((i) => ({ ...i, file: "", itemId: "" }));
+        const id = `s${Date.now().toString(36)}${crypto.randomBytes(3).toString("hex")}`;
+        const now = (/* @__PURE__ */ new Date()).toISOString();
+        const site = { id, ...fields, sessions: {}, builds: [], pages: 0, createdAt: now, updatedAt: now };
+        await fsp.mkdir(siteWww(id), { recursive: true });
+        await writeSite(site);
+        return { site, files: [], job: null };
+      }
+      async function handleSiteGet(id) {
+        const site = await readSite(id);
+        return { site, files: await listSiteFiles(id), job: publicSiteJob(latestSiteJob(id)) };
+      }
+      async function handleSiteSave(id, body) {
+        await withSiteLock(id, () => saveSiteFields(id, body));
+        return handleSiteGet(id);
+      }
+      async function saveSiteFields(id, body) {
+        const site = await readSite(id);
+        const before = JSON.stringify([site.onesto, site.url]);
+        Object.assign(site, cleanSiteFields(body, site));
+        await writeSite(site);
+        if (JSON.stringify([site.onesto, site.url]) !== before && !siteBusy(id)) await finishSite(site);
+      }
+      async function handleSiteDelete(id) {
+        await readSite(id);
+        if (siteBusy(id)) throw httpError(409, "The website is being built \u2013 stop the build first.");
+        const trash = path.join(SITES_DIR, ".trash");
+        await fsp.mkdir(trash, { recursive: true });
+        const dest = path.join(trash, `${id}-${Date.now().toString(36)}`);
+        try {
+          await fsp.rename(siteDir(id), dest);
+        } catch (err) {
+          if (!IS_WEB) throw err;
+          await moveTree(siteDir(id), dest);
+        }
+        for (const [k, j] of siteJobs) if (j.siteId === id) siteJobs.delete(k);
+        return { ok: true };
+      }
+      async function moveTree(from, to) {
+        for (const e of await fsp.readdir(from, { withFileTypes: true })) {
+          const a = path.join(from, e.name);
+          const b = path.join(to, e.name);
+          if (e.isDirectory()) await moveTree(a, b);
+          else {
+            await fsp.mkdir(path.dirname(b), { recursive: true });
+            await fsp.rename(a, b);
+          }
+        }
+      }
+      async function handleSiteFileRead(id, body) {
+        await readSite(id);
+        const rel = String(body.path || "");
+        const file = siteFile(id, rel);
+        if (!isSiteText(rel)) throw httpError(400, "Only text files can be opened here.");
+        const st = await fsp.stat(file).catch(() => null);
+        if (!st?.isFile()) throw httpError(404, "That file doesn\u2019t exist.");
+        if (st.size > SITE_MAX_TEXT_BYTES) throw httpError(413, "The file is too large to edit here.");
+        return { path: rel, content: await fsp.readFile(file, "utf8"), size: st.size, mtime: Math.round(st.mtimeMs) };
+      }
+      function handleSiteFileWrite(id, body) {
+        return withSiteLock(id, () => writeSiteFileNow(id, body));
+      }
+      async function writeSiteFileNow(id, body) {
+        const site = await readSite(id);
+        if (siteBusy(id)) throw httpError(409, "The AI coder is working on this website \u2013 wait until it finishes.");
+        const rel = String(body.path || "");
+        const file = siteFile(id, rel);
+        const exists2 = fs.existsSync(file);
+        if (!exists2 && (await listSiteFiles(id)).length >= SITE_MAX_FILES) throw httpError(400, "The website has too many files.");
+        let buf;
+        if (typeof body.content === "string") {
+          if (!isSiteText(rel)) throw httpError(400, "That kind of file can\u2019t be written as text.");
+          await writeSiteText(id, rel, body.content);
+        } else if (typeof body.data === "string") {
+          const ext = path.extname(rel).slice(1).toLowerCase();
+          if (!SITE_BINARY_EXT.has(ext)) throw httpError(400, "Only images, videos, fonts and PDFs can be uploaded.");
+          buf = import_buffer.Buffer.from(body.data, "base64");
+          if (!buf.length) throw httpError(400, "The file is empty.");
+          if (buf.length > SITE_MAX_FILE_BYTES) throw httpError(413, "The file is too large (max 25 MB).");
+          await fsp.mkdir(path.dirname(file), { recursive: true });
+          await writeFileSafe(file, buf);
+        } else {
+          throw httpError(400, "No file content.");
+        }
+        if (body.slot) {
+          const slot = slugify(body.slot).slice(0, 30);
+          const dims = buf ? imageDimensions(buf) : null;
+          const images = site.images || [];
+          let entry = images.find((i) => i.slot === slot);
+          if (!entry) {
+            entry = cleanSiteImage({ slot, ratio: body.ratio, prompt: body.prompt });
+            if (entry) images.push(entry);
+          }
+          if (entry) {
+            if (entry.file && entry.file !== rel) await fsp.unlink(siteFile(id, entry.file)).catch(() => {
+            });
+            Object.assign(entry, { file: rel, itemId: cleanText(body.itemId, 60), width: dims?.width, height: dims?.height });
+            if (typeof body.prompt === "string") entry.prompt = cleanText(body.prompt, 1500);
+          }
+          site.images = images;
+          await writeSite(site);
+        }
+        const st = await fsp.stat(file);
+        return { file: { path: rel, size: st.size, mtime: Math.round(st.mtimeMs) }, site };
+      }
+      function handleSiteFileDelete(id, body) {
+        return withSiteLock(id, () => deleteSiteFileNow(id, body));
+      }
+      async function deleteSiteFileNow(id, body) {
+        const site = await readSite(id);
+        if (siteBusy(id)) throw httpError(409, "The AI coder is working on this website \u2013 wait until it finishes.");
+        const rel = String(body.path || "");
+        const file = siteFile(id, rel);
+        if (!fs.existsSync(file)) throw httpError(404, "That file doesn\u2019t exist.");
+        const trash = path.join(siteDir(id), ".trash");
+        await fsp.mkdir(trash, { recursive: true });
+        await fsp.rename(file, path.join(trash, `${Date.now().toString(36)}-${rel.replace(/\//g, "__")}`));
+        const img = (site.images || []).find((i) => i.file === rel);
+        if (img) {
+          img.file = "";
+          img.itemId = "";
+          await writeSite(site);
+        }
+        return { ok: true, site };
+      }
+      async function siteImageFromItem(site, itemId, slot) {
+        const item = findItem(String(itemId));
+        if (!/^image\/(png|jpeg|webp|gif|avif)$/.test(item.mimeType || "")) throw httpError(400, "Only images can go into a website.");
+        const { buffer } = await itemBuffer(item);
+        const rel = `img/${slugify(slot).slice(0, 30) || "image"}.${EXT_BY_MIME[item.mimeType] || "png"}`;
+        return handleSiteFileWrite(site.id, { path: rel, data: buffer.toString("base64"), slot, itemId: item.id });
+      }
+      async function handleSiteOpen(id) {
+        await readSite(id);
+        if (IS_WEB) throw httpError(400, "The web version can\u2019t open folders \u2013 download the ZIP instead.");
+        openExternal(siteWww(id));
+        return { opened: siteWww(id) };
+      }
+      async function handleSiteOnesto(id, body) {
+        await readSite(id);
+        const files = Array.isArray(body.files) ? body.files.slice(0, 60) : [];
+        if (!files.length) throw httpError(400, "No page has any data-edit fields yet.");
+        const dir = path.join(siteDir(id), "onesto");
+        await fsp.mkdir(dir, { recursive: true });
+        for (const n of await fsp.readdir(dir).catch(() => [])) {
+          if (/^onesto-[\w-]+\.json$/.test(n)) await fsp.unlink(path.join(dir, n)).catch(() => {
+          });
+        }
+        const names = [];
+        for (const f of files) {
+          const schema = f?.schema;
+          if (!schema || schema.onesto !== 1 || !schema.page || !Array.isArray(schema.page.fields)) continue;
+          const name = `onesto-${slugify(f.name || schema.page.path) || "home"}.json`;
+          if (names.includes(name)) continue;
+          const text = JSON.stringify(schema, null, 2);
+          if (text.length > 2 * 1024 * 1024) throw httpError(413, `The schema of ${schema.page.path} is too large.`);
+          await fsp.writeFile(path.join(dir, name), text);
+          names.push(name);
+        }
+        return { dir, files: names };
+      }
+      async function handleSiteOnestoOpen(id) {
+        await readSite(id);
+        if (IS_WEB) throw httpError(400, "The web version can\u2019t open folders \u2013 download the ZIP instead.");
+        const dir = path.join(siteDir(id), "onesto");
+        await fsp.mkdir(dir, { recursive: true });
+        openExternal(dir);
+        return { opened: dir };
+      }
+      async function handleWebInstallSkills() {
+        if (IS_WEB) throw httpError(400, "The web version can\u2019t install anything \u2013 use the app on your computer.");
+        const skills = await loadWebSkills();
+        const dest = path.join(os.homedir(), ".claude", "skills");
+        const installed = [];
+        for (const s of skills.values()) {
+          await fsp.mkdir(path.join(dest, s.id), { recursive: true });
+          await writeFileSafe(path.join(dest, s.id, "SKILL.md"), s.text);
+          installed.push(s.id);
+        }
+        return { dir: dest, installed };
+      }
+      async function handleWebSkillsOpen() {
+        if (IS_WEB) throw httpError(400, "The web version can\u2019t open folders.");
+        openExternal(WEB_SKILLS_DIR);
+        return { opened: WEB_SKILLS_DIR };
+      }
+      async function handleWebInfo(refresh = false) {
+        const skills = await loadWebSkills();
+        return {
+          types: await webTypes(),
+          styles: NodesCore.SITE_STYLES.map((s) => ({ id: s.id, label: s.label })),
+          langs: NodesCore.SITE_LANGS.map((l) => ({ id: l.id, label: l.label })),
+          coders: await webCoders({ refresh }),
+          skills: [...skills.values()].map((s) => ({ id: s.id, label: s.meta.label || s.id.replace(/^web-/, ""), description: s.meta.description || "" })),
+          sitesDir: SITES_DIR,
+          skillsDir: WEB_SKILLS_DIR,
+          claudeSkillsDir: path.join(os.homedir(), ".claude", "skills"),
+          preview: IS_WEB ? "path" : "host",
+          port: serverPort,
+          web: IS_WEB
+        };
+      }
+      function siteLog(job, kind, text) {
+        job.seq = (job.seq || 0) + 1;
+        job.log.push({ n: job.seq, t: Date.now() - job.started, kind, text: String(text).slice(0, 1500) });
+        if (job.log.length > 800) job.log.splice(0, job.log.length - 800);
+      }
+      var publicSiteJob = (job) => job ? {
+        id: job.id,
+        siteId: job.siteId,
+        mode: job.mode,
+        coder: job.coder,
+        model: job.model,
+        status: job.status,
+        startedAt: job.startedAt,
+        finishedAt: job.finishedAt || null,
+        log: job.log,
+        files: [...job.files].slice(-300),
+        summary: job.summary || "",
+        error: job.error || null,
+        costUsd: job.costUsd || 0,
+        usage: job.usage || null
+      } : null;
+      async function handleSiteBuild(id, body) {
+        const site = await readSite(id);
+        const mode = ["build", "change", "fix"].includes(body.mode) ? body.mode : "build";
+        const instruction = cleanText(body.instruction, 12e3);
+        if (mode !== "build" && !instruction) throw httpError(400, "Describe the change first.");
+        const coder = String(body.coder || site.coder?.id || "claude");
+        if (!WEB_CODER_IDS.has(coder)) throw httpError(400, "Unknown AI coder.");
+        const model = cleanText(body.model ?? site.coder?.model ?? "", 60);
+        if (model && !/^[\w.:/@-]{1,60}$/.test(model)) throw httpError(400, "Invalid model.");
+        if (WEB_CLI[coder] && !findCli(WEB_CLI[coder].bin)) {
+          throw httpError(400, IS_WEB ? `${WEB_CLI[coder].label} runs only in the app on your computer.` : `${WEB_CLI[coder].label} isn\u2019t installed on this computer.`, { code: "coder_missing", hint: IS_WEB ? "Pick Gemini or a free model." : `Install it with \u201C${WEB_CLI[coder].install}\u201D, sign in once in a terminal, then try again \u2013 or pick another AI coder.` });
+        }
+        if (coder === "gemini") requireApiKey();
+        if (siteBusy(id)) throw httpError(409, "This website is already being built \u2013 wait for it or stop it.");
+        site.coder = { id: coder, model };
+        await withSiteLock(id, async () => {
+          const fresh = await readSite(id);
+          fresh.coder = site.coder;
+          await writeSite(fresh);
+        });
+        const job = {
+          id: `w${Date.now().toString(36)}${crypto.randomBytes(3).toString("hex")}`,
+          siteId: id,
+          mode,
+          coder,
+          model,
+          instruction,
+          status: "running",
+          startedAt: (/* @__PURE__ */ new Date()).toISOString(),
+          started: Date.now(),
+          log: [],
+          files: /* @__PURE__ */ new Set(),
+          child: null,
+          cancelled: false
+        };
+        siteJobs.set(job.id, job);
+        for (const [k, j] of siteJobs) if (siteJobs.size > 60 && j.status !== "running") siteJobs.delete(k);
+        runSiteJob(job, site);
+        return { job: publicSiteJob(job) };
+      }
+      function handleSiteJob(jobId) {
+        const job = siteJobs.get(String(jobId));
+        if (!job) throw httpError(404, "That build isn\u2019t known (any more) \u2013 the app may have been restarted.");
+        return { job: publicSiteJob(job) };
+      }
+      function handleSiteJobCancel(jobId) {
+        const job = siteJobs.get(String(jobId));
+        if (!job) throw httpError(404, "That build isn\u2019t known (any more).");
+        if (job.status === "running") {
+          job.cancelled = true;
+          killTree(job.child);
+          siteLog(job, "step", "Stopping\u2026");
+        }
+        return { job: publicSiteJob(job) };
+      }
+      async function snapshotSite(id) {
+        return new Map((await listSiteFiles(id)).map((f) => [f.path, `${f.size}:${f.mtime}`]));
+      }
+      async function changedFiles(id, before) {
+        return (await listSiteFiles(id)).filter((f) => before.get(f.path) !== `${f.size}:${f.mtime}`).map((f) => f.path);
+      }
+      async function siteSkillsText(site) {
+        const skills = await loadWebSkills();
+        const ids = ["web-foundation", "web-design-craft", `web-${site.type}`, site.onesto?.enabled ? "web-onesto" : null];
+        const parts = ["You are a senior web designer and front-end developer at a top independent studio. You build websites inside hombresai\u2019s Web studio. The skills below are the studio\u2019s house rules \u2013 follow them exactly."];
+        for (const id of ids) {
+          const s = id && skills.get(id);
+          if (s) parts.push(`<skill name="${id}">
+${s.body}
+</skill>`);
+        }
+        return parts.join("\n\n");
+      }
+      var sitePageFile = (p) => p.id === "index" ? "index.html" : `${p.id}.html`;
+      async function sitePagePlan(site) {
+        const pages = (site.brief.pages?.length ? site.brief.pages : (await siteTypeInfo(site.type)).pages).map((p) => ({ file: sitePageFile(p), name: p.name }));
+        const cs = site.lang === "cs" || site.lang === "sk";
+        const extra = [
+          { file: "404.html", name: cs ? "Str\xE1nka nenalezena" : "Page not found", what: "a friendly, on-brand 404 page that links home" },
+          { file: cs ? "odeslano.html" : "thank-you.html", name: cs ? "Odesl\xE1no" : "Thank you", what: "the confirmation page after the form was sent" },
+          { file: cs ? "ochrana-osobnich-udaju.html" : "privacy.html", name: cs ? "Ochrana osobn\xEDch \xFAdaj\u016F" : "Privacy", what: "a GDPR privacy notice for the contact form, with the facts from the brief and placeholders where facts are missing" }
+        ];
+        for (const e of extra) if (!pages.some((p) => p.file === e.file)) pages.push(e);
+        return pages;
+      }
+      async function siteBriefText(site) {
+        const b = site.brief || {};
+        const type = await siteTypeInfo(site.type);
+        const plan = await sitePagePlan(site);
+        const lines = [`# Website brief: ${site.name}`, ""];
+        lines.push(`- Site type: ${type.label}${type.id !== "custom" ? ` \u2013 follow the web-${type.id} skill` : ""}`);
+        lines.push(`- Language of all content: ${WEB_LANGS[site.lang] || site.lang} (<html lang="${site.lang}">)`);
+        lines.push(`- Domain: ${site.url || "none yet \u2013 use https://example.com for canonical, og:url, sitemap and JSON-LD (hombresai replaces it later)"}`);
+        lines.push(`- Pages: ${plan.map((p) => `${p.name} (${p.file})`).join(", ")}`);
+        lines.push(`- Style direction: ${WEB_STYLES[b.style] || "Editorial minimal"} (see web-design-craft)`);
+        if (b.colors) lines.push(`- Brand colours: ${b.colors}`);
+        if (b.fonts) lines.push(`- Fonts: ${b.fonts}`);
+        lines.push(`- Motion: ${WEB_MOTION[b.motion] || WEB_MOTION.subtle}`);
+        lines.push(`- Contact form: Web3Forms, access key ${b.web3forms || "[WEB3FORMS_ACCESS_KEY] \u2013 a placeholder the client fills in later"}`);
+        lines.push(`- Client editing: ${site.onesto?.enabled ? "YES \u2013 the client edits the content in Onesto. Follow the web-onesto skill (data-edit attributes, labels in the site language). hombresai inserts the Onesto connect script itself." : "no \u2013 no data-edit attributes needed"}`);
+        if (b.description) lines.push("", "## About the client", b.description);
+        if (b.content) lines.push("", "## Facts and content to use (never invent other facts)", b.content);
+        if (b.styleNotes) lines.push("", "## Notes on the look", b.styleNotes);
+        const files = (await listSiteFiles(site.id)).filter((f) => /^img\/.+\.(webp|jpe?g|png|avif|gif|svg)$/i.test(f.path));
+        if (files.length) {
+          lines.push("", "## Images (already in img/ \u2013 made for this site; use them, keep their aspect ratios)");
+          for (const f of files) {
+            const meta2 = (site.images || []).find((i) => i.file === f.path);
+            let dims = meta2?.width ? { width: meta2.width, height: meta2.height } : null;
+            if (!dims) {
+              try {
+                dims = imageDimensions(await fsp.readFile(siteFile(site.id, f.path)));
+              } catch {
+              }
+            }
+            lines.push(`- ${f.path}${dims ? ` \u2013 ${dims.width}\xD7${dims.height}` : ""}${meta2?.slot ? ` \u2013 slot \u201C${meta2.slot}\u201D` : ""}${meta2?.prompt ? ` \u2013 shows: ${meta2.prompt.slice(0, 220)}` : ""}`);
+          }
+        } else {
+          lines.push("", "## Images", "There are no photos yet. Design so the layout works without them: typographic heroes, colour fields and CSS gradients \u2013 never link to images that don\u2019t exist, never use stock-photo URLs.");
+        }
+        if (b.effect) {
+          const hero = files.find((f) => /^img\/hero\./.test(f.path)) || files[0];
+          lines.push(
+            "",
+            `## Live effect \u201C${b.effect.name || b.effect.id}\u201D (from hombresai Effects)`,
+            "js/fx-engine.js, js/fx-effect.js and js/fx-live.js are already in the folder \u2013 never edit them. They render the effect live (WebGL2) over an image.",
+            `On the home page put the hero image as usual and, on top of it inside the same positioned container: <canvas class="fx-live" data-fx-image="${hero ? hero.path : "img/hero.webp"}" aria-hidden="true"></canvas>`,
+            "CSS: .fx-live{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .9s var(--ease-out)} .fx-live.is-live{opacity:1} \u2013 keep the hero text above it with a scrim so it stays readable.",
+            'Before </body> of that page: <script src="js/fx-engine.js" defer><\/script><script src="js/fx-effect.js" defer><\/script><script src="js/fx-live.js" defer><\/script>',
+            "Without WebGL2 the canvas stays invisible and the image shows. With reduced motion it renders one still frame."
+          );
+        }
+        return lines.join("\n");
+      }
+      function siteTaskText(site, job) {
+        if (job.mode === "build") {
+          return [
+            "# Your task",
+            "Build the complete website from the brief in the current folder \u2013 it is the site root, the folder that gets deployed.",
+            "Follow the skills exactly. Create every page of the brief plus the utility pages and deploy files the web-foundation skill lists.",
+            "The folder may already contain img/ (photos made for this site) and js/fx-*.js (the live effect kit) \u2013 use them, never delete or rewrite them.",
+            site.onesto?.enabled ? "Mark the client-editable content with data-edit attributes as the web-onesto skill says." : "",
+            "Don\u2019t ask questions \u2013 make good decisions and finish the whole site.",
+            "When every file is written, reply with a short summary (at most 8 lines): the pages and the design idea."
+          ].filter(Boolean).join("\n");
+        }
+        return [
+          "# Your task",
+          job.mode === "fix" ? "Fix these problems the hombresai checker found on the website in the current folder:" : "Change the website in the current folder as follows:",
+          "",
+          job.instruction,
+          "",
+          "Read the files you need first, then edit them in place. Keep everything that isn\u2019t part of the request, keep the design consistent and keep existing data-edit keys unchanged. Never delete img/ files or js/fx-*.js.",
+          "Reply with a short summary of what you changed (at most 6 lines)."
+        ].join("\n");
+      }
+      var CLAUDE_TOOLS = { Write: "Writing", Edit: "Editing", MultiEdit: "Editing", Read: "Reading", Glob: "Looking for", Grep: "Searching for", TodoWrite: "Planning" };
+      function claudeEvent(job, ev, www) {
+        const rel = (p) => String(p || "").replace(/\\/g, "/").replace(`${www.replace(/\\/g, "/")}/`, "");
+        if (ev.type === "system" && ev.subtype === "init") siteLog(job, "step", `Claude Code is working${ev.model ? ` (${ev.model})` : ""}`);
+        else if (ev.type === "assistant") {
+          for (const c of ev.message?.content || []) {
+            if (c.type === "text" && c.text?.trim()) siteLog(job, "text", c.text.trim());
+            else if (c.type === "tool_use") {
+              const verb = CLAUDE_TOOLS[c.name] || c.name;
+              const what = c.input?.file_path ? rel(c.input.file_path) : c.input?.pattern ? `\u201C${c.input.pattern}\u201D` : c.name === "TodoWrite" ? "the work" : "";
+              siteLog(job, "tool", `${verb} ${what}`.trim());
+              if (["Write", "Edit", "MultiEdit"].includes(c.name) && c.input?.file_path) job.files.add(rel(c.input.file_path));
+            }
+          }
+        }
+      }
+      function runCliProcess(job, cli, args, { cwd, input, onLine, onErrLine }) {
+        return new Promise((resolve, reject) => {
+          let child;
+          try {
+            child = spawn2(cli.cmd, [...cli.args, ...args], { cwd, env: cliEnv(), windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+          } catch (err) {
+            reject(err);
+            return;
+          }
+          job.child = child;
+          const lines = (stream, fn) => {
+            let buf = "";
+            stream.setEncoding("utf8");
+            stream.on("data", (d) => {
+              buf += d;
+              let i;
+              while ((i = buf.indexOf("\n")) >= 0) {
+                const line = buf.slice(0, i).replace(/\r$/, "");
+                buf = buf.slice(i + 1);
+                if (line.trim()) fn(line);
+              }
+            });
+            stream.on("end", () => {
+              if (buf.trim()) fn(buf.trim());
+            });
+          };
+          const errTail = [];
+          lines(child.stdout, onLine);
+          lines(child.stderr, (l) => {
+            errTail.push(l);
+            if (errTail.length > 40) errTail.shift();
+            onErrLine?.(l);
+          });
+          const timer = setTimeout(() => {
+            job.timedOut = true;
+            killTree(child);
+          }, SITE_JOB_TIMEOUT_MS);
+          child.on("error", (err) => {
+            clearTimeout(timer);
+            job.child = null;
+            reject(err);
+          });
+          child.on("close", (code) => {
+            clearTimeout(timer);
+            job.child = null;
+            resolve({ code, stderr: errTail.join("\n") });
+          });
+          child.stdin.on("error", () => {
+          });
+          child.stdin.end(input || "");
+        });
+      }
+      async function runClaudeCoder(job, site, prompt, systemFile) {
+        const cli = findCli("claude");
+        const www = siteWww(site.id);
+        const attempt = async (resume) => {
+          const sessionId = resume ? site.sessions.claude : crypto.randomUUID();
+          const args = [
+            "-p",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--restricted",
+            "--tools",
+            "Read,Write,Edit,Glob,Grep",
+            "--permission-mode",
+            "acceptEdits",
+            "--permission-prompts",
+            "none",
+            "--strict-mcp-config",
+            "--disable-slash-commands",
+            "--append-system-prompt-file",
+            systemFile
+          ];
+          if (job.model) args.push("--model", job.model);
+          args.push(resume ? "--resume" : "--session-id", sessionId);
+          let result2 = null;
+          const r2 = await runCliProcess(job, cli, args, {
+            cwd: www,
+            input: prompt,
+            onLine: (line) => {
+              let ev;
+              try {
+                ev = JSON.parse(line);
+              } catch {
+                siteLog(job, "text", line.slice(0, 500));
+                return;
+              }
+              if (ev.type === "result") result2 = ev;
+              claudeEvent(job, ev, www);
+            }
+          });
+          return { ...r2, result: result2, sessionId };
+        };
+        const canResume = job.mode !== "build" && /^[0-9a-f-]{36}$/i.test(site.sessions?.claude || "");
+        let r = await attempt(canResume);
+        if (canResume && !job.cancelled && (r.code !== 0 || r.result?.is_error) && /conversation|session/i.test(`${r.stderr} ${r.result?.result || ""}`)) {
+          siteLog(job, "step", "The previous Claude Code session is gone \u2013 starting a new one");
+          r = await attempt(false);
+        }
+        if (job.cancelled) throw cancelledError();
+        if (job.timedOut) throw httpError(504, "Claude Code took longer than 45 minutes and was stopped.");
+        if (r.code !== 0 || r.result?.is_error) {
+          const why = String(r.result?.result || r.stderr || `exit code ${r.code}`).trim().slice(0, 500);
+          throw httpError(502, `Claude Code stopped: ${why}`, { code: "coder_failed", hint: /login|auth|api key|credential/i.test(why) ? "Open a terminal, run \u201Cclaude\u201D once and sign in, then try again." : "" });
+        }
+        site.sessions = { ...site.sessions || {}, claude: r.sessionId };
+        return { summary: String(r.result?.result || "").trim(), costUsd: Number(r.result?.total_cost_usd) || 0 };
+      }
+      var stripAnsi = (s) => String(s).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
+      async function runCodexCoder(job, site, prompt) {
+        const cli = findCli("codex");
+        const www = siteWww(site.id);
+        const args = ["exec", "--skip-git-repo-check", "--sandbox", "workspace-write", "--color", "never", "--cd", www];
+        if (job.model) args.push("--model", job.model);
+        args.push("-");
+        const tail = [];
+        const note = (line) => {
+          const t = stripAnsi(line).trim();
+          if (!t) return;
+          tail.push(t);
+          if (tail.length > 40) tail.shift();
+          siteLog(job, "text", t.slice(0, 500));
+        };
+        const r = await runCliProcess(job, cli, args, { cwd: www, input: prompt, onLine: note, onErrLine: note });
+        if (job.cancelled) throw cancelledError();
+        if (job.timedOut) throw httpError(504, "Codex took longer than 45 minutes and was stopped.");
+        if (r.code !== 0) throw httpError(502, `Codex stopped: ${(tail.slice(-3).join(" ") || `exit code ${r.code}`).slice(0, 500)}`, { code: "coder_failed", hint: "Run \u201Ccodex\u201D once in a terminal and sign in, then try again." });
+        return { summary: tail.slice(-8).join("\n"), costUsd: 0 };
+      }
+      var SITE_API_PROTOCOL = `
+
+# How you answer (strict)
+You can't run tools \u2013 you answer with complete files. Write each file like this:
+
+=== FILE: path/relative/to/the/site/root.ext ===
+<the complete file content \u2013 no markdown code fences>
+=== END ===
+
+Only .html .css .js .json .xml .txt .svg .webmanifest files and _headers. Never write images (the photos already exist in img/). Nothing outside the blocks except, at the very end:
+
+=== SUMMARY ===
+<at most 6 lines about what you made or changed>
+=== END ===`;
+      function parseSiteBlocks(text) {
+        const files = [];
+        const blocks = {};
+        let cur = null;
+        for (const line of String(text || "").split(/\r?\n/)) {
+          const head = /^\s*=== (FILE: (.+?)|NOTES|SUMMARY) ===\s*$/.exec(line);
+          if (head) {
+            if (cur) cur.file ? files.push(cur) : blocks[cur.block] = cur.lines.join("\n").trim();
+            cur = head[2] ? { file: head[2].trim().replace(/^\.?\/+/, ""), lines: [] } : { block: head[1].toLowerCase(), lines: [] };
+            continue;
+          }
+          if (/^\s*=== END ===\s*$/.test(line)) {
+            if (cur) cur.file ? files.push(cur) : blocks[cur.block] = cur.lines.join("\n").trim();
+            cur = null;
+            continue;
+          }
+          if (cur) cur.lines.push(line);
+        }
+        if (cur?.file) {
+          cur.truncated = true;
+          files.push(cur);
+        }
+        const unfence = (s) => {
+          const m = /^\s*```[\w-]*\n([\s\S]*?)\n```\s*$/.exec(s);
+          return m ? m[1] : s;
+        };
+        return { files: files.map((f) => ({ path: f.file, content: unfence(f.lines.join("\n")).replace(/^\n+/, ""), truncated: Boolean(f.truncated) })), ...blocks };
+      }
+      async function webGemini(modelId, system, user, maxTokens) {
+        const key = requireApiKey();
+        const ids = [...new Set([modelId, "gemini-flash-latest", ...ENHANCE_MODELS].filter(Boolean))];
+        let lastError;
+        for (const id of ids) {
+          for (const tokens of [maxTokens, 8192]) {
+            const request2 = {
+              systemInstruction: { parts: [{ text: system }] },
+              contents: [{ role: "user", parts: [{ text: user }] }],
+              generationConfig: { temperature: 0.7, maxOutputTokens: tokens }
+            };
+            try {
+              const json = await generateContent(id, request2, key, 10 * 60 * 1e3);
+              const out = extractOutput(json);
+              return { text: out.text || "", model: id, usage: json.usageMetadata || null };
+            } catch (err) {
+              lastError = err;
+              if (err.status === 400 && /token/i.test(err.message) && tokens !== 8192) continue;
+              const missing = err.status === 404 || err.status === 400 && /not found|not supported|unsupported/i.test(err.message);
+              if (!missing) throw err;
+              break;
+            }
+          }
+        }
+        throw lastError;
+      }
+      async function siteApiText(job, system, user, maxTokens) {
+        if (job.coder === "gemini") return webGemini(job.model || WEB_GEMINI_MODELS[0][0], system, user, maxTokens);
+        const model = coderModels().find((m) => m.id === job.model && m.provider !== "gemini" && !m.svgOnly) || CODER_MODELS[0];
+        return { text: await runCoder(model, system, user, { maxTokens: Math.min(maxTokens, 16e3) }), model: model.label, usage: null };
+      }
+      async function eachLimit(items, limit, fn) {
+        let next = 0;
+        await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+          while (next < items.length) await fn(items[next++]);
+        }));
+      }
+      async function siteContextText(id, maxChars) {
+        const files = (await listSiteFiles(id)).filter((f) => /\.(html|css|js|json|xml|txt|webmanifest)$/i.test(f.path) && !/^js\/fx-(engine|live|effect)\.js$/.test(f.path));
+        files.sort((a, b) => (/\.html$/.test(a.path) ? 0 : /\.css$/.test(a.path) ? 1 : 2) - (/\.html$/.test(b.path) ? 0 : /\.css$/.test(b.path) ? 1 : 2));
+        let out = "";
+        for (const f of files) {
+          const text = await readSiteText(id, f.path);
+          const block = `=== FILE: ${f.path} ===
+${text}
+=== END ===
+
+`;
+          if (out.length + block.length > maxChars) {
+            out += `(${f.path} left out \u2013 too much text)
+`;
+            continue;
+          }
+          out += block;
+        }
+        return out;
+      }
+      async function runApiCoder(job, site, system, brief, task) {
+        const sys = system + SITE_API_PROTOCOL;
+        const written = [];
+        const call = async (label, user, maxTokens) => {
+          if (job.cancelled) throw cancelledError();
+          siteLog(job, "step", label);
+          const started2 = Date.now();
+          const res = await siteApiText(job, sys, user, maxTokens);
+          if (job.cancelled) throw cancelledError();
+          if (res.usage) {
+            job.usage = job.usage || { input: 0, output: 0 };
+            job.usage.input += Number(res.usage.promptTokenCount) || 0;
+            job.usage.output += (Number(res.usage.candidatesTokenCount) || 0) + (Number(res.usage.thoughtsTokenCount) || 0);
+          }
+          siteLog(job, "text", `${res.model} answered in ${Math.round((Date.now() - started2) / 1e3)} s`);
+          return res.text;
+        };
+        const save = async (text, only) => {
+          const blocks = parseSiteBlocks(text);
+          for (const f of blocks.files) {
+            if (only && !only(f.path)) continue;
+            if (f.truncated) {
+              siteLog(job, "text", `${f.path} was cut off \u2013 left out`);
+              continue;
+            }
+            if (!sitePathOk(f.path) || !SITE_API_FILE_RE.test(f.path) || /^js\/fx-(engine|live|effect)\.js$/.test(f.path)) {
+              siteLog(job, "text", `Left out ${f.path} (not allowed)`);
+              continue;
+            }
+            await writeSiteText(site.id, f.path, f.content);
+            siteLog(job, "tool", `Writing ${f.path}`);
+            job.files.add(f.path);
+            written.push(f.path);
+          }
+          return blocks;
+        };
+        if (job.mode !== "build") {
+          const context = await siteContextText(site.id, 18e4);
+          const out = await save(await call(job.mode === "fix" ? "Fixing the problems" : "Making the change", `${brief}
+
+${task}
+
+## The website's current files
+${context}
+Return ONLY the files you change \u2013 each one complete.`, 48e3));
+          if (!written.length) throw httpError(502, "The AI coder didn\u2019t change any file.", { code: "ai_empty", hint: "Describe the change more precisely, or pick another AI coder." });
+          return { summary: out.summary || `Changed ${written.join(", ")}.` };
+        }
+        const plan = await sitePagePlan(site);
+        const first = await save(await call("Designing the system: styles, scripts, header and footer", `${brief}
+
+${task}
+
+## Step 1 of 2 \u2013 the shared files
+Write ONLY these files now: css/style.css (the complete design system for every page), js/main.js, favicon.svg, site.webmanifest, robots.txt and _headers.
+After them write
+=== NOTES ===
+the exact header (with navigation to: ${plan.filter((p) => !/^(404|odeslano|thank-you)\.html$/.test(p.file)).map((p) => `${p.name} \u2192 ${p.file === "index.html" ? "/" : p.file.replace(/\.html$/, "")}`).join(", ")}) and footer HTML every page must use, the <head> boilerplate (fonts, intro script, favicon, manifest), and the CSS class names and section patterns to use
+=== END ===`, 32e3));
+        if (!written.includes("css/style.css")) throw httpError(502, "The AI coder didn\u2019t write the stylesheet.", { code: "ai_empty", hint: "Try again, or pick another AI coder." });
+        const css = (await readSiteText(site.id, "css/style.css")).slice(0, 45e3);
+        const notes = String(first.notes || "").slice(0, 15e3);
+        await eachLimit(plan, 2, async (page) => {
+          await save(
+            await call(`Writing ${page.file}`, `${brief}
+
+## Step 2 of 2 \u2013 one page
+Write ONLY the page ${page.file} (\u201C${page.name}\u201D)${page.what ? ` \u2013 ${page.what}` : ""}. A complete page: the full <head>, real content from the brief, the images that fit. Use the shared header, footer and CSS below exactly; page-only CSS may go in a small <style> block.
+
+## Shared header, footer and patterns
+${notes || "(none \u2013 follow the CSS)"}
+
+## css/style.css
+${css}`, 24e3),
+            (p) => p === page.file || /^js\/[\w-]+\.js$/.test(p) && p !== "js/main.js"
+          );
+        });
+        const missing = plan.filter((p) => !written.includes(p.file)).map((p) => p.file);
+        if (missing.length) siteLog(job, "text", `Not written: ${missing.join(", ")} \u2013 ask for them in a change.`);
+        return { summary: first.summary || `Built ${plan.length - missing.length} pages: ${plan.filter((p) => written.includes(p.file)).map((p) => p.name).join(", ")}.` };
+      }
+      async function runFakeCoder(job, site) {
+        const esc = (s) => String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+        const hero = (await listSiteFiles(site.id)).find((f) => /^img\/.+\.(webp|jpe?g|png)$/i.test(f.path));
+        const head = (title, desc) => `<!doctype html>
+<html lang="${site.lang}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${esc(title)}</title>
+<meta name="description" content="${esc(desc)}">
+<link rel="canonical" href="https://example.com/">
+<meta property="og:title" content="${esc(title)}">
+<meta property="og:image" content="https://example.com/${hero ? hero.path : "favicon.svg"}">
+<meta name="onesto-page" content="${esc(title)}">
+<link rel="icon" href="favicon.svg">
+<link rel="stylesheet" href="css/style.css">
+<script src="js/main.js" defer><\/script>
+</head>
+<body>
+<a class="skip" href="#obsah">Skip to content</a>
+<header><a href="/" class="logo">${esc(site.name)}</a><nav aria-label="Main"><a href="/">Home</a> <a href="about">About</a></nav></header>
+`;
+        if (job.mode !== "build") {
+          const index = await readSiteText(site.id, "index.html");
+          if (!index) throw httpError(400, "Build the site first.");
+          await writeSiteText(site.id, "index.html", index.replace("</main>", `<section class="note"><p data-edit="home.change.${Date.now().toString(36)}">${esc(job.instruction.slice(0, 300))}</p></section>
+</main>`));
+          siteLog(job, "tool", "Editing index.html");
+          return { summary: `Added a section to index.html: \u201C${job.instruction.slice(0, 80)}\u201D.` };
+        }
+        const files = {
+          "css/style.css": ":root{--ink:#111;--paper:#f4f1ea;--a:#3b5bdb;--pad:clamp(16px,3vw,48px)}\n*{box-sizing:border-box}body{margin:0;font:18px/1.6 system-ui,sans-serif;color:var(--ink);background:var(--paper)}\nheader,main,footer{padding:var(--pad)}header{display:flex;justify-content:space-between}nav a{margin-left:1em}\n.hero{min-height:60vh;display:grid;place-items:center;text-align:center;background:linear-gradient(160deg,#1b1f24,#0b0c0e);color:#fff;position:relative;overflow:hidden}\n.hero img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:.55}.hero div{position:relative}\n.skip{position:absolute;left:-999px}.skip:focus{left:8px;top:8px}\n",
+          "js/main.js": "document.documentElement.classList.add('ready');\n",
+          "favicon.svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="6" fill="#111"/><text x="16" y="22" font-size="16" text-anchor="middle" fill="#fff" font-family="sans-serif">h</text></svg>\n',
+          "index.html": `${head(site.name, site.brief.description || site.name)}<main id="obsah">
+<section class="hero">${hero ? `<img src="${hero.path}" alt="${esc(site.name)}" width="1600" height="900" data-edit="home.hero.photo" data-edit-type="image" data-edit-label="Hero photo">` : ""}<div><h1 data-edit="home.hero.title" data-edit-label="Hero title">${esc(site.name)}</h1><p data-edit="home.hero.lead" data-edit-label="Hero text">${esc((site.brief.description || "A website built by the hombresai test coder.").slice(0, 200))}</p><a href="about" data-edit="home.hero.cta" data-edit-type="link" data-edit-label="Hero button">About us</a></div></section>
+<ul class="list" data-edit="home.items" data-edit-type="list" data-edit-label="Items">
+<li data-edit-item><h3 data-edit-field="title">First</h3><p data-edit-field="text">One</p></li>
+<li data-edit-item><h3 data-edit-field="title">Second</h3><p data-edit-field="text">Two</p></li>
+</ul>
+</main>
+<footer><p data-edit="footer.contact" data-edit-label="Contact">[telefon]</p></footer>
+</body>
+</html>
+`,
+          "about.html": `${head(`About \u2013 ${site.name}`, `About ${site.name}`)}<main id="obsah">
+<h1 data-edit="about.title" data-edit-label="Title">About</h1>
+<div data-edit="about.body" data-edit-type="rich" data-edit-label="Text"><p>${esc(site.brief.content || "The story.").slice(0, 400)}</p></div>
+</main>
+<footer><p data-edit="footer.contact" data-edit-label="Contact">[telefon]</p></footer>
+</body>
+</html>
+`,
+          "404.html": `${head(`Not found \u2013 ${site.name}`, "Page not found")}<main id="obsah"><h1>Not found</h1><p><a href="/">Home</a></p></main>
+</body>
+</html>
+`
+        };
+        for (const [rel, content] of Object.entries(files)) {
+          if (job.cancelled) throw cancelledError();
+          await sleep(Number(define_process_env_default.HOMBRESAI_FAKE_DELAY_MS) || 120);
+          await writeSiteText(site.id, rel, content);
+          siteLog(job, "tool", `Writing ${rel}`);
+          job.files.add(rel);
+        }
+        return { summary: "A two-page sample site made by the test coder." };
+      }
+      async function readEffectSource(id) {
+        const m = /^(custom\/)?([\w-]{1,60})$/.exec(String(id || ""));
+        if (!m) return "";
+        try {
+          return await fsp.readFile(path.join(m[1] ? CUSTOM_EFFECTS_DIR : EFFECTS_DIR, `${m[2]}.glsl`), "utf8");
+        } catch {
+          return "";
+        }
+      }
+      async function writeEffectKit(site, job) {
+        const e = site.brief.effect;
+        const source = await readEffectSource(e.id);
+        if (!source) {
+          siteLog(job, "text", `The effect \u201C${e.name || e.id}\u201D wasn\u2019t found \u2013 building without the live effect`);
+          site.brief.effect = null;
+          return;
+        }
+        const js = path.join(siteWww(site.id), "js");
+        await fsp.mkdir(js, { recursive: true });
+        await writeIfChanged(path.join(js, "fx-engine.js"), await fsp.readFile(path.join(PUBLIC_DIR, "fx-engine.js")));
+        await writeIfChanged(path.join(js, "fx-live.js"), await fsp.readFile(path.join(SITE_KIT_DIR, "fx-live.js")));
+        const cfg = { id: e.id, name: e.name || e.id, source, params: e.params || {}, look: e.look || {}, text: site.name || "" };
+        await writeIfChanged(path.join(js, "fx-effect.js"), `/* hombresai Effects \u2013 \u201C${String(cfg.name).replace(/\*\//g, "")}\u201D */
+window.HOMBRESAI_FX = ${JSON.stringify(cfg).replace(/</g, "\\u003c")};
+`);
+        siteLog(job, "step", `Live effect \u201C${cfg.name}\u201D added (js/fx-*.js)`);
+      }
+      async function writeIfChanged(file, data2) {
+        const buf = import_buffer.Buffer.isBuffer(data2) ? data2 : import_buffer.Buffer.from(String(data2));
+        const old = await fsp.readFile(file).catch(() => null);
+        if (old && old.equals(buf)) return false;
+        await writeFileSafe(file, buf);
+        return true;
+      }
+      var onestoTag = (site) => site.onesto?.enabled && site.onesto.origin && /^[A-Za-z0-9_-]{16,24}$/.test(site.onesto.siteKey || "") ? `<script src="${site.onesto.origin}/onesto.js" data-site="${site.onesto.siteKey}" defer><\/script>` : null;
+      var ONESTO_SCRIPT_RE = /[ \t]*<script\b[^>]*\bsrc=["'][^"']*\/onesto\.js(?:\?[^"']*)?["'][^>]*>\s*<\/script>[ \t]*\r?\n?/gi;
+      async function finishSite(site) {
+        const files = await listSiteFiles(site.id);
+        const tag = onestoTag(site);
+        const html = files.filter((f) => /\.html?$/i.test(f.path));
+        for (const f of files.filter((x) => /\.(html?|xml|txt|webmanifest|json)$/i.test(x.path) && !/^js\/fx-/.test(x.path))) {
+          const file = siteFile(site.id, f.path);
+          let text;
+          try {
+            text = await fsp.readFile(file, "utf8");
+          } catch {
+            continue;
+          }
+          const before = text;
+          if (/\.html?$/i.test(f.path)) {
+            text = text.replace(ONESTO_SCRIPT_RE, "");
+            if (tag) text = /<\/body>/i.test(text) ? text.replace(/<\/body>/i, `${tag}
+</body>`) : `${text}
+${tag}
+`;
+          }
+          if (site.url) text = text.split("https://example.com").join(site.url);
+          if (text !== before) await writeFileSafe(file, text);
+        }
+        const base = site.url || "https://example.com";
+        if (!files.some((f) => f.path === "robots.txt")) await writeSiteText(site.id, "robots.txt", `User-agent: *
+Allow: /
+
+Sitemap: ${base}/sitemap.xml
+`);
+        if (!files.some((f) => f.path === "sitemap.xml") && html.length) {
+          const skip = /^(404|odeslano|thank-you|dekujeme)\.html$/i;
+          const urls = html.filter((f) => !skip.test(f.path)).map((f) => `  <url><loc>${base}/${f.path === "index.html" ? "" : f.path.replace(/(?:^|\/)index\.html$/, "").replace(/\.html$/, "")}</loc></url>`);
+          await writeSiteText(site.id, "sitemap.xml", `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+${urls.join("\n")}
+</urlset>
+`);
+        }
+        return { pages: html.length };
+      }
+      async function runSiteJob(job, site) {
+        const label = { claude: "Claude Code", codex: "Codex", gemini: "Gemini", free: "a free model", fake: "the test coder" }[job.coder] || job.coder;
+        try {
+          siteLog(job, "step", job.mode === "build" ? `Building \u201C${site.name}\u201D with ${label}` : job.mode === "fix" ? `Fixing the problems with ${label}` : `Changing the website with ${label}`);
+          await fsp.mkdir(siteWww(site.id), { recursive: true });
+          const before = await snapshotSite(site.id);
+          if (site.brief.effect) await writeEffectKit(site, job);
+          const system = await siteSkillsText(site);
+          const brief = await siteBriefText(site);
+          const task = siteTaskText(site, job);
+          const buildDir = path.join(siteDir(site.id), ".build");
+          await fsp.mkdir(buildDir, { recursive: true });
+          const systemFile = path.join(buildDir, "skills.md");
+          await fsp.writeFile(systemFile, system);
+          await fsp.writeFile(path.join(buildDir, "brief.md"), `${brief}
+
+${task}
+`);
+          let r;
+          if (job.coder === "claude") r = await runClaudeCoder(job, site, `${brief}
+
+${task}`, systemFile);
+          else if (job.coder === "codex") r = await runCodexCoder(job, site, `${system}
+
+${brief}
+
+${task}`);
+          else if (job.coder === "fake") r = await runFakeCoder(job, site);
+          else r = await runApiCoder(job, site, system, brief, task);
+          if (job.cancelled) throw cancelledError();
+          siteLog(job, "step", "Finishing: Onesto connect script, domain, sitemap");
+          const fin = await finishSite(site);
+          const changed = await changedFiles(site.id, before);
+          for (const f of changed) job.files.add(f);
+          const seconds = Math.round((Date.now() - job.started) / 1e3);
+          await withSiteLock(site.id, async () => {
+            const fresh = await readSite(site.id).catch(() => site);
+            fresh.sessions = { ...fresh.sessions || {}, ...site.sessions || {} };
+            fresh.brief.effect = site.brief.effect;
+            fresh.builds = [{ id: job.id, mode: job.mode, coder: job.coder, model: job.model, instruction: job.instruction.slice(0, 600), summary: String(r.summary || "").slice(0, 3e3), costUsd: r.costUsd || 0, files: changed.length, seconds, at: (/* @__PURE__ */ new Date()).toISOString() }, ...fresh.builds || []].slice(0, 40);
+            fresh.pages = fin.pages;
+            await writeSite(fresh);
+          });
+          Object.assign(job, { summary: String(r.summary || ""), costUsd: r.costUsd || 0, status: "done" });
+          siteLog(job, "done", `Done in ${seconds >= 90 ? `${Math.round(seconds / 60)} min` : `${seconds} s`} \u2013 ${changed.length} ${changed.length === 1 ? "file" : "files"} written or changed.`);
+          console.log(`  \u2713 Website \u201C${site.name}\u201D (${label}): ${job.mode}, ${changed.length} files, ${seconds} s`);
+        } catch (err) {
+          job.status = job.cancelled ? "cancelled" : "error";
+          job.error = job.cancelled ? { message: "Stopped." } : describeError(err);
+          siteLog(job, "error", job.cancelled ? "Stopped." : `${job.error.message}${job.error.hint ? ` ${job.error.hint}` : ""}`);
+          if (!job.cancelled && !err.httpStatus) console.error("  ! Website build failed:", err);
+        } finally {
+          job.finishedAt = (/* @__PURE__ */ new Date()).toISOString();
+          job.child = null;
+        }
+      }
+      async function runSiteNode(graph, node) {
+        const c = NodesCore.compile(graph, { target: node.id });
+        const fields = NodesCore.siteFields(c.site, node.values);
+        if (!fields.name) throw httpError(400, "Connect a Site brief node with the website\u2019s name to \u201CBuild website\u201D.");
+        let site = SITE_ID_RE.test(node.values.siteId || "") ? await readSite(node.values.siteId).catch(() => null) : null;
+        const { coder, ...rest } = fields;
+        if (site) {
+          const id = site.id;
+          site = await withSiteLock(id, async () => {
+            const fresh = await readSite(id);
+            Object.assign(fresh, cleanSiteFields({ ...rest, brief: { ...rest.brief, pages: rest.brief.pages.length ? rest.brief.pages : void 0 } }, fresh));
+            await writeSite(fresh);
+            return fresh;
+          });
+        } else {
+          site = (await handleSiteCreate({ ...rest, coder })).site;
+          node.values.siteId = site.id;
+          const graphs = await loadGraphs();
+          const stored = graphs.get(graph.id);
+          const n = stored?.nodes.find((x) => x.id === node.id);
+          if (n) {
+            n.values.siteId = site.id;
+            await saveGraphs();
+          }
+        }
+        let i = 0;
+        for (const entry of c.inputs.assets || []) {
+          const ref = await nodeImageRef(entry, graph, 0);
+          const slot = i === 0 ? "hero" : `image-${i + 1}`;
+          i++;
+          if (ref?.itemId) await siteImageFromItem(site, ref.itemId, slot);
+          else if (entry.image?.itemId) await siteImageFromItem(site, entry.image.itemId, slot);
+          else if (ref?.path && /^refs\/[\w.-]+$/.test(ref.path)) {
+            const buf = await fsp.readFile(path.join(CACHE_DIR, ref.path));
+            await handleSiteFileWrite(site.id, { path: `img/${slot}${path.extname(ref.path)}`, data: buf.toString("base64"), slot });
+          }
+        }
+        const res = await handleSiteBuild(site.id, { mode: "build", coder: coder.id, model: coder.model });
+        return { siteId: site.id, job: res.job, preview: `http://${site.id}.localhost:${serverPort}/`, message: "The website is being built \u2013 it opens in hombresai\u2019s Web studio; check its progress there." };
+      }
+      var SITE_PREFIX_ATTRS = /(\s(?:href|src|action|poster|data-fx-image)\s*=\s*["'])\/(?!\/)/gi;
+      async function serveSite(req, res, id, rel, { prefix = "" } = {}) {
+        if (req.method !== "GET" && req.method !== "HEAD") {
+          res.writeHead(405);
+          res.end();
+          return;
+        }
+        if (!SITE_ID_RE.test(id)) return sendText(res, 404, "Not found");
+        const base = siteWww(id);
+        let p;
+        try {
+          p = decodeURIComponent(rel || "/");
+        } catch {
+          return sendText(res, 400, "Bad request");
+        }
+        if (p.includes("\0")) return sendText(res, 400, "Bad request");
+        if (p.endsWith("/")) p += "index.html";
+        const inside = (r) => {
+          const full = path.resolve(base, r.replace(/^[/\\]+/, ""));
+          return full.startsWith(base + path.sep) && !full.slice(base.length + 1).split(path.sep).some((seg) => seg.startsWith(".") && seg !== ".htaccess") ? full : null;
+        };
+        const candidates = [p];
+        if (!path.posix.extname(p)) candidates.push(`${p}.html`, `${p}/index.html`);
+        let file = null;
+        let stat3 = null;
+        let status = 200;
+        for (const c of candidates) {
+          const f = inside(c);
+          const s = f && await fsp.stat(f).catch(() => null);
+          if (s?.isFile()) {
+            file = f;
+            stat3 = s;
+            break;
+          }
+        }
+        if (!file) {
+          const f = inside("404.html");
+          const s = f && await fsp.stat(f).catch(() => null);
+          if (!s?.isFile()) return sendText(res, 404, "Not found");
+          file = f;
+          stat3 = s;
+          status = 404;
+        }
+        const ext = path.extname(file).slice(1).toLowerCase();
+        const headers = { "Content-Type": MIME_BY_EXT[ext] || "application/octet-stream", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Accept-Ranges": "bytes" };
+        if (prefix) headers["Content-Security-Policy"] = "sandbox allow-scripts allow-forms allow-popups allow-modals";
+        if (prefix && (ext === "html" || ext === "htm" || ext === "css")) {
+          const text = (await fsp.readFile(file, "utf8")).replace(SITE_PREFIX_ATTRS, `$1${prefix}/`).replace(/url\(\s*(["']?)\/(?!\/)/gi, `url($1${prefix}/`);
+          const buf = import_buffer.Buffer.from(text, "utf8");
+          res.writeHead(status, { ...headers, "Content-Length": buf.length });
+          res.end(req.method === "HEAD" ? void 0 : buf);
+          return;
+        }
+        const total = stat3.size;
+        const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || "");
+        if (range && (range[1] || range[2]) && status === 200) {
+          const start = range[1] === "" ? Math.max(0, total - Number(range[2])) : Number(range[1]);
+          const end = Math.min(total - 1, range[1] !== "" && range[2] !== "" ? Number(range[2]) : total - 1);
+          if (start >= total || end < start) {
+            res.writeHead(416, { "Content-Range": `bytes */${total}` });
+            res.end();
+            return;
+          }
+          res.writeHead(206, { ...headers, "Content-Range": `bytes ${start}-${end}/${total}`, "Content-Length": end - start + 1 });
+          if (req.method === "HEAD") {
+            res.end();
+            return;
+          }
+          fs.createReadStream(file, { start, end }).on("error", () => res.destroy()).pipe(res);
+          return;
+        }
+        res.writeHead(status, { ...headers, "Content-Length": total });
+        if (req.method === "HEAD") {
+          res.end();
+          return;
+        }
+        fs.createReadStream(file).on("error", () => res.destroy()).pipe(res);
+      }
+      var CRC_TABLE = (() => {
+        const t = new Uint32Array(256);
+        for (let n = 0; n < 256; n++) {
+          let c = n;
+          for (let k = 0; k < 8; k++) c = c & 1 ? 3988292384 ^ c >>> 1 : c >>> 1;
+          t[n] = c >>> 0;
+        }
+        return t;
+      })();
+      function crc32(buf) {
+        let c = 4294967295;
+        for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 255] ^ c >>> 8;
+        return (c ^ 4294967295) >>> 0;
+      }
+      function zipStore(entries) {
+        const parts = [];
+        const central = [];
+        let offset = 0;
+        for (const e of entries) {
+          const name = import_buffer.Buffer.from(e.name, "utf8");
+          const crc = crc32(e.data);
+          const d = e.mtime || /* @__PURE__ */ new Date();
+          const time = d.getHours() << 11 | d.getMinutes() << 5 | Math.floor(d.getSeconds() / 2);
+          const date = Math.max(1980, d.getFullYear()) - 1980 << 9 | d.getMonth() + 1 << 5 | d.getDate();
+          const local = import_buffer.Buffer.alloc(30);
+          local.writeUInt32LE(67324752, 0);
+          local.writeUInt16LE(20, 4);
+          local.writeUInt16LE(2048, 6);
+          local.writeUInt16LE(0, 8);
+          local.writeUInt16LE(time, 10);
+          local.writeUInt16LE(date, 12);
+          local.writeUInt32LE(crc, 14);
+          local.writeUInt32LE(e.data.length, 18);
+          local.writeUInt32LE(e.data.length, 22);
+          local.writeUInt16LE(name.length, 26);
+          local.writeUInt16LE(0, 28);
+          parts.push(local, name, e.data);
+          const cen = import_buffer.Buffer.alloc(46);
+          cen.writeUInt32LE(33639248, 0);
+          cen.writeUInt16LE(20, 4);
+          cen.writeUInt16LE(20, 6);
+          cen.writeUInt16LE(2048, 8);
+          cen.writeUInt16LE(0, 10);
+          cen.writeUInt16LE(time, 12);
+          cen.writeUInt16LE(date, 14);
+          cen.writeUInt32LE(crc, 16);
+          cen.writeUInt32LE(e.data.length, 20);
+          cen.writeUInt32LE(e.data.length, 24);
+          cen.writeUInt16LE(name.length, 28);
+          cen.writeUInt32LE(offset, 42);
+          central.push(cen, name);
+          offset += 30 + name.length + e.data.length;
+        }
+        const size = central.reduce((s, b) => s + b.length, 0);
+        const end = import_buffer.Buffer.alloc(22);
+        end.writeUInt32LE(101010256, 0);
+        end.writeUInt16LE(entries.length, 8);
+        end.writeUInt16LE(entries.length, 10);
+        end.writeUInt32LE(size, 12);
+        end.writeUInt32LE(offset, 16);
+        return import_buffer.Buffer.concat([...parts, ...central, end]);
+      }
+      async function serveSiteZip(req, res, id, part) {
+        let site;
+        try {
+          site = await readSite(id);
+        } catch {
+          return sendText(res, 404, "Not found");
+        }
+        const entries = [];
+        if (part === "onesto") {
+          const dir = path.join(siteDir(id), "onesto");
+          for (const name2 of (await fsp.readdir(dir).catch(() => [])).filter((n) => /^onesto-[\w-]+\.json$/.test(n))) {
+            const file = path.join(dir, name2);
+            const st = await fsp.stat(file);
+            entries.push({ name: name2, data: await fsp.readFile(file), mtime: st.mtime });
+          }
+        } else {
+          for (const f of await listSiteFiles(id)) entries.push({ name: f.path, data: await fsp.readFile(siteFile(id, f.path)), mtime: new Date(f.mtime) });
+        }
+        if (!entries.length) return sendText(res, 404, part === "onesto" ? "Export the Onesto schemas first." : "The website has no files yet.");
+        const zip = zipStore(entries);
+        const name = `${slugify(site.name) || id}${part === "onesto" ? "-onesto" : ""}.zip`;
+        res.writeHead(200, { "Content-Type": "application/zip", "Content-Length": zip.length, "Content-Disposition": `attachment; filename="${name}"`, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
+        res.end(req.method === "HEAD" ? void 0 : zip);
+      }
       var routes = [
         ["GET", /^\/api\/ping$/, () => ({ app: "hombresai" })],
+        ["GET", /^\/api\/web\/info$/, () => handleWebInfo()],
+        ["POST", /^\/api\/web\/coders\/refresh$/, async () => ({ coders: await webCoders({ refresh: true }) })],
+        ["POST", /^\/api\/web\/skills\/install$/, () => handleWebInstallSkills()],
+        ["POST", /^\/api\/web\/skills\/open$/, () => handleWebSkillsOpen()],
+        ["GET", /^\/api\/sites$/, () => handleSitesList()],
+        ["POST", /^\/api\/sites$/, (body) => handleSiteCreate(body)],
+        ["GET", /^\/api\/sites\/jobs\/(w[a-z0-9]+)$/, (body, m) => handleSiteJob(m[1])],
+        ["POST", /^\/api\/sites\/jobs\/(w[a-z0-9]+)\/cancel$/, (body, m) => handleSiteJobCancel(m[1])],
+        ["GET", /^\/api\/sites\/(s[a-z0-9]+)$/, (body, m) => handleSiteGet(m[1])],
+        ["POST", /^\/api\/sites\/(s[a-z0-9]+)$/, (body, m) => handleSiteSave(m[1], body)],
+        ["POST", /^\/api\/sites\/(s[a-z0-9]+)\/delete$/, (body, m) => handleSiteDelete(m[1])],
+        ["POST", /^\/api\/sites\/(s[a-z0-9]+)\/build$/, (body, m) => handleSiteBuild(m[1], body)],
+        ["POST", /^\/api\/sites\/(s[a-z0-9]+)\/file$/, (body, m) => handleSiteFileRead(m[1], body)],
+        ["POST", /^\/api\/sites\/(s[a-z0-9]+)\/file\/write$/, (body, m) => handleSiteFileWrite(m[1], body)],
+        ["POST", /^\/api\/sites\/(s[a-z0-9]+)\/file\/delete$/, (body, m) => handleSiteFileDelete(m[1], body)],
+        ["POST", /^\/api\/sites\/(s[a-z0-9]+)\/from-item$/, async (body, m) => siteImageFromItem(await readSite(m[1]), body.itemId, body.slot || "image")],
+        ["POST", /^\/api\/sites\/(s[a-z0-9]+)\/open$/, (body, m) => handleSiteOpen(m[1])],
+        ["POST", /^\/api\/sites\/(s[a-z0-9]+)\/onesto$/, (body, m) => handleSiteOnesto(m[1], body)],
+        ["POST", /^\/api\/sites\/(s[a-z0-9]+)\/onesto\/open$/, (body, m) => handleSiteOnestoOpen(m[1])],
         ["GET", /^\/api\/effects$/, () => handleEffectsList()],
         ["POST", /^\/api\/effects\/custom$/, (body) => handleEffectSave(body)],
         ["POST", /^\/api\/effects\/custom\/delete$/, (body) => handleEffectDelete(body)],
@@ -8404,6 +10416,15 @@ ${base}
       async function handleRequest(req, res, port) {
         const allowed = [`127.0.0.1:${port}`, `localhost:${port}`];
         const host = String(req.headers.host || "").toLowerCase();
+        const siteHost = /^(s[a-z0-9]{6,30})\.localhost:(\d+)$/.exec(host);
+        if (siteHost && Number(siteHost[2]) === port) {
+          let rel = "/";
+          try {
+            rel = new URL(req.url, `http://${host}`).pathname;
+          } catch {
+          }
+          return serveSite(req, res, siteHost[1], rel);
+        }
         if (!allowed.includes(host)) return sendJson(res, 403, { error: { message: "Host not allowed." } });
         const url = new URL(req.url, `http://${host}`);
         const { pathname } = url;
@@ -8463,6 +10484,10 @@ ${base}
         }
         if (pathname.startsWith("/thumbs/")) return serveFile(req, res, THUMBS_DIR, pathname.slice("/thumbs/".length), "private, max-age=31536000, immutable");
         if (pathname.startsWith("/fxpresets/")) return serveFile(req, res, FX_PRESETS_DIR, pathname.slice("/fxpresets/".length), "private, max-age=31536000, immutable");
+        const sitePath = /^\/sites\/(s[a-z0-9]{6,30})(\/.*)?$/.exec(pathname);
+        if (sitePath) return sitePath[2] ? serveSite(req, res, sitePath[1], sitePath[2], { prefix: `/sites/${sitePath[1]}` }) : redirect(res, `${pathname}/`);
+        const siteZip = /^\/sitezip\/(s[a-z0-9]{6,30})$/.exec(pathname);
+        if (siteZip) return serveSiteZip(req, res, siteZip[1], url.searchParams.get("part"));
         if (pathname.startsWith("/refs/")) return serveFile(req, res, REFS_DIR, pathname.slice("/refs/".length), "private, max-age=31536000, immutable");
         return serveFile(req, res, PUBLIC_DIR, pathname === "/" ? "index.html" : pathname, "no-cache");
       }
@@ -8545,7 +10570,7 @@ ${base}
   init_vfs();
   init_http();
   var SCOPE = new URL(self.registration.scope).pathname;
-  var SERVER_PATHS = /^\/(api|media|thumbs|refs|oauth)(\/|$)/;
+  var SERVER_PATHS = /^\/(api|media|thumbs|refs|oauth|fxpresets|sites|sitezip)(\/|$)/;
   self.addEventListener("install", () => self.skipWaiting());
   self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
   var started = null;

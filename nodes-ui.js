@@ -3,9 +3,11 @@
 
 const ND_CAT_COLORS = {
   input: '#8fb3ff', camera: '#7fd1c7', composition: '#b9a7ff', light: '#9ad08b', look: '#e7a6c9',
-  subject: '#a0c4d8', motion: '#6fb6ff', audio: '#c0a6e8', output: '#e6e6e6', utility: '#9aa3ad',
+  subject: '#a0c4d8', motion: '#6fb6ff', audio: '#c0a6e8', web: '#a8d5ba', output: '#e6e6e6', utility: '#9aa3ad',
 };
-const ND_TYPE_COLORS = { spec: '#8b9bb0', image: '#e6e6e6', video: '#6fb6ff' };
+const ND_TYPE_COLORS = { spec: '#8b9bb0', image: '#e6e6e6', video: '#6fb6ff', site: '#a8d5ba' };
+const ND_KIND_LABELS = { image: 'Image', video: 'Video', site: 'Site' };
+const ndKindLabel = kind => ND_KIND_LABELS[kind] || 'Image';
 const ND_STORE_GRAPH = 'hombresai-nodes-current';
 
 const nd = {
@@ -240,10 +242,11 @@ function ndRenderLib() {
       h('h3', {}, 'Graphs'),
       h('div', { class: 'nd-graphs' }, ...graphs.map(g => h('button', {
         type: 'button', class: `nd-graph${g === nd.graph ? ' active' : ''}`, title: g.name, onclick: () => ndOpen(g),
-      }, h('span', { class: 'nd-graph-kind' }, g.kind === 'video' ? 'Video' : 'Image'), h('span', { class: 'nd-graph-name' }, g.name)))),
+      }, h('span', { class: `nd-graph-kind kind-${g.kind || 'image'}` }, ndKindLabel(g.kind)), h('span', { class: 'nd-graph-name' }, g.name)))),
       h('div', { class: 'nd-row' },
         h('button', { type: 'button', class: 'btn small', onclick: () => ndNewGraph('image') }, icon('plus', 14), 'Image graph'),
         h('button', { type: 'button', class: 'btn small', onclick: () => ndNewGraph('video') }, icon('plus', 14), 'Video graph'),
+        h('button', { type: 'button', class: 'btn small', title: 'A website built by AI: brief, look, images and the coder – it opens in Web', onclick: () => ndNewGraph('site') }, icon('plus', 14), 'Website graph'),
         h('button', { type: 'button', class: 'btn small', title: 'Open a graph saved with Export… (or drop the file on the canvas)', onclick: () => fileInput.click() }, icon('upload', 14), 'Open file…'),
         h('button', { type: 'button', class: 'btn small', title: 'Save the open graph as a file (with its reference images) to keep or share', onclick: ndExportGraph }, icon('download', 14), 'Export…'),
         fileInput)),
@@ -357,7 +360,7 @@ function ndRenderBar() {
   name.addEventListener('change', () => { ndCheckpoint(); g.name = name.value.trim() || 'Untitled'; ndChanged(); ndRenderLib(); });
   $('#ndBar').replaceChildren(
     name,
-    h('span', { class: 'nd-kind-tag', title: g.kind === 'video' ? 'Video graph' : 'Image graph' }, g.kind === 'video' ? 'Video' : 'Image'),
+    h('span', { class: `nd-kind-tag kind-${g.kind || 'image'}`, title: `${ndKindLabel(g.kind)} graph` }, ndKindLabel(g.kind)),
     h('span', { class: 'nd-save-state ok', id: 'ndSaveState', title: 'Graphs save themselves on this computer as you work' }, 'Saved'),
     h('span', { class: 'vx-bar-fill' }),
     vxIconBtn('undo', 'Undo (Ctrl+Z)', ndUndo),
@@ -366,7 +369,7 @@ function ndRenderBar() {
     h('button', { type: 'button', class: 'btn small ghost', title: 'Save now (Ctrl+S) – graphs also save themselves as you work', onclick: () => ndSave({ announce: true }) }, icon('save', 15), h('span', {}, 'Save')),
     h('button', { type: 'button', class: 'btn small ghost', title: 'Save a copy under a new name (to keep it as a file, use Export… on the left)', onclick: ndSaveAs }, vxIcon('duplicate', 15), h('span', {}, 'Save as…')),
     h('button', { type: 'button', class: 'btn small ghost', title: 'Delete this graph', 'aria-label': 'Delete this graph', onclick: ndDeleteGraph }, vxIcon('trash', 15)),
-    h('button', { type: 'button', class: 'btn small primary', title: 'Run every Generate node, in order', onclick: ndRunAll }, icon('sparkle', 15), h('span', {}, 'Run all')),
+    h('button', { type: 'button', class: 'btn small primary', title: g.kind === 'site' ? 'Generate the images, then build the website' : 'Run every Generate node, in order', onclick: ndRunAll }, icon('sparkle', 15), h('span', {}, 'Run all')),
   );
 }
 
@@ -463,8 +466,10 @@ function ndSetValue(node, field, value, { live = false } = {}) {
 }
 
 function ndField(node, f) {
+  if (f.type === 'hidden') return null;
   const v = node.values[f.id];
   const wrap = (control, extra) => h('label', { class: `nd-field nd-f-${f.type}` }, h('span', { class: 'nd-flabel' }, f.label), control, extra);
+  if (f.type === 'effect') return wrap(ndEffectSelect(node, f));
   if (f.type === 'select' || f.type === 'model') {
     let options = f.options || [];
     // every model, the ones that read the node specification (XML, JSON) apart from those that get only the description
@@ -507,6 +512,35 @@ function ndField(node, f) {
   input.addEventListener('input', () => { if (first) { ndCheckpoint(); first = false; } ndSetValue(node, f, input.value, { live: true }); });
   input.addEventListener('change', () => { first = true; });
   return wrap(input);
+}
+
+// An effect from Effects (built-in or your own) – the list loads once, the first time it's needed.
+function ndEffectSelect(node, f) {
+  const v = node.values[f.id] || '';
+  const sel = h('select', { class: 'fxe-select nd-input' }, h('option', { value: '' }, 'None'), v ? h('option', { value: v, selected: true }, v.replace(/^custom\//, '')) : null);
+  const fill = list => {
+    const opt = e => h('option', { value: e.id, selected: e.id === v }, e.name);
+    sel.replaceChildren(...[h('option', { value: '', selected: !v }, 'None'),
+      list.custom.length ? h('optgroup', { label: 'Your effects' }, ...list.custom.map(opt)) : null,
+      h('optgroup', { label: 'Built-in' }, ...list.builtin.map(opt)),
+      v && !list.all.some(e => e.id === v) ? h('option', { value: v, selected: true }, `${v.replace(/^custom\//, '')} (missing)`) : null].filter(Boolean));
+  };
+  ndEffectList().then(fill).catch(() => {});
+  sel.addEventListener('change', () => ndSetValue(node, f, sel.value));
+  return sel;
+}
+
+let ndEffectsPromise = null;
+function ndEffectList() {
+  if (!ndEffectsPromise) {
+    ndEffectsPromise = api('/api/effects').then(res => {
+      const named = e => ({ id: e.id, name: (typeof fxParseEffect === 'function' ? fxParseEffect(e.source, { id: e.id }).name : '') || e.id.replace(/^custom\//, '') });
+      const builtin = (res.builtin || []).map(named).sort((a, b) => a.name.localeCompare(b.name));
+      const custom = (res.custom || []).map(named).sort((a, b) => a.name.localeCompare(b.name));
+      return { builtin, custom, all: [...custom, ...builtin] };
+    }).catch(err => { ndEffectsPromise = null; throw err; });
+  }
+  return ndEffectsPromise;
 }
 
 // Reference image: pick one from the gallery or upload one; it's stored as a reference like in Create.
@@ -791,9 +825,15 @@ function ndDuplicateNodes() {
 }
 
 async function ndNewGraph(kind) {
-  const g = NodesCore.newGraph(kind, kind === 'video' ? 'New video graph' : 'New image graph');
-  g.nodes.push(NodesCore.newNode('prompt', 0, 0), NodesCore.newNode(kind === 'video' ? 'generate_video' : 'generate_image', 320, 0));
-  NodesCore.connect(g, { node: g.nodes[0].id, port: 'out' }, { node: g.nodes[1].id, port: 'spec' });
+  const g = NodesCore.newGraph(kind, kind === 'video' ? 'New video graph' : kind === 'site' ? 'New website' : 'New image graph');
+  if (kind === 'site') {
+    g.nodes.push(NodesCore.newNode('site_brief', 0, 0), NodesCore.newNode('site_style', 0, 470), NodesCore.newNode('build_site', 360, 160));
+    NodesCore.connect(g, { node: g.nodes[0].id, port: 'out' }, { node: g.nodes[2].id, port: 'brief' });
+    NodesCore.connect(g, { node: g.nodes[1].id, port: 'out' }, { node: g.nodes[2].id, port: 'brief' });
+  } else {
+    g.nodes.push(NodesCore.newNode('prompt', 0, 0), NodesCore.newNode(kind === 'video' ? 'generate_video' : 'generate_image', 320, 0));
+    NodesCore.connect(g, { node: g.nodes[0].id, port: 'out' }, { node: g.nodes[1].id, port: 'spec' });
+  }
   nd.graphs.unshift(g);
   ndOpen(g);
   await ndSave();
@@ -876,6 +916,7 @@ function ndRunControls(node) {
   const t = NodesCore.NODE_TYPES[node.type];
   const r = ndResult(node.id);
   const v = node.values;
+  if (t.output === 'site') return ndSiteRunControls(node, r);
   let price = '';
   if (t.output === 'image') {
     const m = (state.models || []).find(x => x.id === v.model);
@@ -900,9 +941,23 @@ function ndRunControls(node) {
   ];
 }
 
+// Build website: no price (the coder runs on your own subscription or a free model), progress from the build log.
+function ndSiteRunControls(node, r) {
+  const running = r.status === 'running';
+  const siteId = node.values.siteId;
+  return [
+    h('div', { class: 'nd-run-row' },
+      h('button', { type: 'button', class: 'btn small primary', disabled: running, onclick: () => ndRun(node.id) }, icon('sparkle', 14), running ? 'Building…' : siteId ? 'Rebuild website' : 'Build website'),
+      siteId && typeof webOpenSite === 'function' ? h('button', { type: 'button', class: 'btn small', onclick: () => webOpenSite(siteId) }, icon('code', 14), 'Open in Web') : null),
+    running && r.note ? h('p', { class: 'nd-note nd-progress' }, r.note) : null,
+    r.error ? h('p', { class: 'nd-error' }, errorText(r.error)) : null,
+    !running && r.status === 'done' ? h('p', { class: 'nd-note' }, r.note || 'The website is ready – open it in Web.') : null,
+  ];
+}
+
 function ndRefreshRun(node) {
   const box = document.querySelector(`[data-run="${node.id}"]`);
-  if (box) box.replaceChildren(...ndRunControls(node));
+  if (box) box.replaceChildren(...ndRunControls(node).filter(Boolean)); // replaceChildren would print a null as “null”
 }
 
 // retries hiccups like Create does
@@ -952,10 +1007,14 @@ async function ndRun(nodeId, depth = 0) {
   r.error = null;
   r.done = 0;
   r.total = t.output === 'image' ? Number(node.values.count) || 1 : 1;
+  r.note = '';
   ndRefreshRun(node);
   try {
     if (t.output === 'image') await ndRunImage(node, c, r, depth);
-    else if (typeof videoRunFromNodes === 'function') await videoRunFromNodes(node, c, r, depth);
+    else if (t.output === 'site') {
+      if (typeof webRunFromNodes !== 'function') throw new Error('The Web studio isn’t available.');
+      await webRunFromNodes(node, c, r, depth);
+    } else if (typeof videoRunFromNodes === 'function') await videoRunFromNodes(node, c, r, depth);
     else throw new Error('Video generation isn’t available yet.');
     r.status = 'done';
   } catch (err) {
@@ -1011,8 +1070,9 @@ async function ndRunImage(node, c, r, depth) {
 async function ndRunAll() {
   const outputs = NodesCore.outputNodes(nd.graph);
   if (!outputs.length) { toast('Add a Generate image or Generate video node first.'); return; }
-  // images first – videos may use them as frames
-  outputs.sort((a, b) => (NodesCore.NODE_TYPES[a.type].output === 'image' ? 0 : 1) - (NodesCore.NODE_TYPES[b.type].output === 'image' ? 0 : 1));
+  // images first – videos may use them as frames, websites as their pictures
+  const order = n => ({ image: 0, video: 1, site: 2 })[NodesCore.NODE_TYPES[n.type].output] ?? 1;
+  outputs.sort((a, b) => order(a) - order(b));
   for (const n of outputs) await ndRun(n.id);
 }
 
@@ -1025,8 +1085,11 @@ function ndRenderSide() {
   const outputs = NodesCore.outputNodes(g);
   if (nd.previewTarget && !outputs.some(n => n.id === nd.previewTarget)) nd.previewTarget = null;
   const c = NodesCore.compile(g, nd.previewTarget ? { target: nd.previewTarget } : {});
-  const tabs = [['prompt', 'Final prompt'], ['prose', 'Description'], ['xml', 'XML'], ['json', 'JSON'], ['markdown', 'Markdown']];
+  const isSite = c.kind === 'site';
+  const tabs = isSite ? [['prompt', 'Brief'], ['json', 'JSON']] : [['prompt', 'Final prompt'], ['prose', 'Description'], ['xml', 'XML'], ['json', 'JSON'], ['markdown', 'Markdown']];
+  if (!tabs.some(([id]) => id === nd.tab)) nd.tab = 'prompt';
   const text = nd.tab === 'prompt' ? c.prompt : c.parts[nd.tab] || '';
+  const siteNode = isSite ? g.nodes.find(n => n.id === c.target) : null;
   const selected = g.nodes.find(n => nd.sel.has(n.id));
   const fmt = (key, label) => {
     const cb = h('input', { type: 'checkbox', checked: g.formats?.[key] !== false });
@@ -1034,14 +1097,14 @@ function ndRenderSide() {
     return h('label', { class: 'check' }, cb, h('span', {}, label));
   };
   side.replaceChildren(
-    h('div', { class: 'nd-side-head' }, h('h2', {}, 'Prompt')),
+    h('div', { class: 'nd-side-head' }, h('h2', {}, isSite ? 'Website brief' : 'Prompt')),
     h('div', { class: 'nd-side-body' },
       outputs.length > 1 && (() => {
         const sel = h('select', { class: 'fxe-select' }, ...outputs.map(n => h('option', { value: n.id, selected: n.id === c.target }, `${NodesCore.NODE_TYPES[n.type].title}${outputs.filter(x => x.type === n.type).length > 1 ? ` (${Math.round(n.x)}, ${Math.round(n.y)})` : ''}`)));
         sel.addEventListener('change', () => { nd.previewTarget = sel.value; ndRenderSide(); });
         return h('label', { class: 'vx-lbl' }, 'Preview for', sel);
       })(),
-      c.chips.length ? h('div', { class: 'nd-chips-list' }, ...c.chips.map(x => h('span', { class: 'pill' }, x))) : h('p', { class: 'vx-note' }, 'Connect nodes to a Generate node to build the prompt.'),
+      c.chips.length ? h('div', { class: 'nd-chips-list' }, ...c.chips.map(x => h('span', { class: 'pill' }, x))) : h('p', { class: 'vx-note' }, isSite ? 'Connect a Site brief node to Build website.' : 'Connect nodes to a Generate node to build the prompt.'),
       ...c.warnings.map(w => h('p', { class: 'nd-warn' }, w)),
       h('div', { class: 'nd-tabs', role: 'tablist' }, ...tabs.map(([id, label]) => h('button', {
         type: 'button', role: 'tab', class: `chip-btn small${nd.tab === id ? ' active' : ''}`, 'aria-selected': String(nd.tab === id),
@@ -1052,11 +1115,14 @@ function ndRenderSide() {
         h('span', { class: 'muted small' }, `${(text || '').length.toLocaleString('en-GB')} characters`),
         h('span', { class: 'vx-bar-fill' }),
         h('button', { type: 'button', class: 'btn small', onclick: () => { navigator.clipboard?.writeText(text || '').then(() => toast('Copied.', 'success'), () => toast('Couldn’t copy.', 'error')); } }, icon('copy', 14), 'Copy')),
-      (() => { const t = g.nodes.find(n => n.id === c.target); return t && t.values.model && ndModelGetsProse(t); })() && h('p', { class: 'nd-warn' }, 'The chosen model gets only the description and the prompt – the XML, JSON and Markdown parts aren’t sent to it. For the full specification pick a Gemini model.'),
-      h('div', { class: 'nd-formats' },
-        h('h3', {}, 'Attach to the prompt'),
-        fmt('prose', 'Description (prose)'), fmt('xml', 'XML'), fmt('json', 'JSON'), fmt('markdown', 'Markdown')),
-      h('div', { class: 'nd-use' },
+      !isSite && (() => { const t = g.nodes.find(n => n.id === c.target); return t && t.values.model && ndModelGetsProse(t); })() && h('p', { class: 'nd-warn' }, 'The chosen model gets only the description and the prompt – the XML, JSON and Markdown parts aren’t sent to it. For the full specification pick a Gemini model.'),
+      isSite ? h('div', { class: 'nd-use' },
+        h('p', { class: 'vx-note' }, 'Build website turns this brief into a finished site: the connected images go into img/ (the first one is the hero), the AI coder writes every page with the professional website skills, and the result opens in Web.'),
+        siteNode?.values.siteId && typeof webOpenSite === 'function' ? h('button', { type: 'button', class: 'btn small', onclick: () => webOpenSite(siteNode.values.siteId) }, icon('code', 14), 'Open in Web') : null)
+        : h('div', { class: 'nd-formats' },
+          h('h3', {}, 'Attach to the prompt'),
+          fmt('prose', 'Description (prose)'), fmt('xml', 'XML'), fmt('json', 'JSON'), fmt('markdown', 'Markdown')),
+      !isSite && h('div', { class: 'nd-use' },
         h('button', { type: 'button', class: 'btn small', onclick: ndUseInCreate, title: 'Add this graph’s camera, lens, light… to every prompt in Create' }, icon('sparkle', 14), state.ui.nodeGraph === g.id ? 'Used in Create ✓' : 'Use in Create'),
         typeof videoUseGraph === 'function' && g.kind === 'video' && h('button', { type: 'button', class: 'btn small', onclick: () => videoUseGraph(g.id) }, icon('film', 14), 'Use in Video')),
       selected && h('div', { class: 'nd-help' },

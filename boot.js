@@ -1,7 +1,7 @@
 // The web version: the app's server runs in a service worker in this browser (sw.js). On the first visit it is set
 // up and the page reloads once; after that the app's scripts load with the server already answering.
 (function () {
-  const SCRIPTS = ["fx-engine.js","fx-remux.js","fx-ui.js","vec-trace.js","vec-ui.js","nodes-core.js","nodes-ui.js","video-ui.js","app.js","web.js"];
+  const SCRIPTS = ["fx-engine.js","fx-remux.js","fx-ui.js","vec-trace.js","vec-ui.js","nodes-core.js","nodes-ui.js","video-ui.js","web-ui.js","app.js","web.js"];
   const sw = navigator.serviceWorker;
   if (sw && sw.controller) {
     sessionStorage.removeItem('hombresai-boot');

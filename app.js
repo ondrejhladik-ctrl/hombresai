@@ -12,7 +12,7 @@ const MAX_RETRIES = 3;
 const PAGE_SIZE = 24;
 const BIG_BATCH = 16; // from this many images on, a second click is required to confirm
 const FATAL_CODES = new Set(['bad_key', 'billing', 'forbidden', 'region', 'quota', 'model_not_found', 'offline', 'pollinations_key', 'pollinations_balance', 'pollinations_outage', 'cloudflare_key', 'cloudflare_quota', 'hf_quota', 'hf_api']);
-const VIEWS = ['create', 'effects', 'vectors', 'nodes', 'video'];
+const VIEWS = ['create', 'effects', 'vectors', 'nodes', 'video', 'web'];
 const SETTINGS_CODES = new Set(['bad_key', 'billing', 'forbidden', 'pollinations_key', 'pollinations_balance', 'cloudflare_key']);
 const LS_KEY = 'hombresai.ui.v1';
 const LEGACY_LS_KEY = 'myhighsfield.ui.v1'; // the app’s previous name
@@ -82,6 +82,13 @@ const ICONS = {
   vector: '<path d="M12 4 18 13l-2.6 6H8.6L6 13z"/><path d="M12 4v7.5"/><circle cx="12" cy="13" r="1.5"/>',
   scissors: '<circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4 8.1 15.9M14.5 14.5 20 20M8.1 8.1 12 12"/>',
   search: '<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>',
+  globe: '<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17"/><path d="M12 3.5c2.4 2.5 3.6 5.3 3.6 8.5s-1.2 6-3.6 8.5c-2.4-2.5-3.6-5.3-3.6-8.5s1.2-6 3.6-8.5z"/>',
+  external: '<path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 14v4.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 4 18.5v-11A1.5 1.5 0 0 1 5.5 6H10"/>',
+  folder: '<path d="M3.5 7.5A1.5 1.5 0 0 1 5 6h4l2 2h8a1.5 1.5 0 0 1 1.5 1.5v8A1.5 1.5 0 0 1 19 19H5a1.5 1.5 0 0 1-1.5-1.5z"/>',
+  monitor: '<rect x="3" y="4.5" width="18" height="12" rx="1.5"/><path d="M9 20h6M12 16.5V20"/>',
+  tablet: '<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M11 18h2"/>',
+  phone: '<rect x="7.5" y="3" width="9" height="18" rx="2"/><path d="M11 18h2"/>',
+  check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
 };
 
 // ── State ───────────────────────────────────────────────────────────────────
@@ -758,7 +765,7 @@ function createNodeCompile() {
 function renderNodesField() {
   const sel = $('#nodeGraphSelect');
   if (!sel) return;
-  const graphs = nd.graphs || [];
+  const graphs = (nd.graphs || []).filter(g => g.kind !== 'site'); // website graphs build sites, not prompts
   const current = graphs.find(g => g.id === state.ui.nodeGraph) || null;
   if (state.ui.nodeGraph && nd.graphs && !current) { state.ui.nodeGraph = null; saveUi(); }
   sel.replaceChildren(h('option', { value: '' }, 'None – the prompt only'),
@@ -990,6 +997,7 @@ function bindDragAndDrop() {
     $('#vxViewport').classList.remove('dragover');
     $('#vdTimeline')?.classList.remove('dragover');
     $('#ndCanvas')?.classList.remove('dragover');
+    $('#wbViewport')?.classList.remove('dragover');
   };
   window.addEventListener('dragenter', e => {
     if (!relevant(e)) return;
@@ -999,6 +1007,7 @@ function bindDragAndDrop() {
     else if (state.ui.view === 'vectors') $('#vxViewport').classList.add('dragover');
     else if (state.ui.view === 'video') $('#vdTimeline').classList.add('dragover');
     else if (state.ui.view === 'nodes') $('#ndCanvas').classList.add('dragover');
+    else if (state.ui.view === 'web') $('#wbViewport')?.classList.add('dragover');
     else overlay.hidden = false;
   });
   window.addEventListener('dragleave', () => {
@@ -1030,6 +1039,10 @@ function bindDragAndDrop() {
     if (state.ui.view === 'video') {
       if (item && isVideo(item)) videoOpenItem(item);
       else if (file && /^video\//.test(file.type)) videoUploadFile(file);
+      return;
+    }
+    if (state.ui.view === 'web') {
+      if (typeof webDrop === 'function') webDrop(e.dataTransfer.files, item);
       return;
     }
     if (state.ui.view === 'nodes') {
@@ -1324,7 +1337,7 @@ function renderGallery() {
     fxRenderStrip();
     return;
   }
-  if (['vectors', 'nodes', 'video'].includes(state.ui.view)) return;
+  if (['vectors', 'nodes', 'video', 'web'].includes(state.ui.view)) return;
   // Either key is enough to start: Gemini, or Pollinations for the open-source models.
   const hasKey = state.config.hasKey || Boolean(state.config.pollinations?.hasKey || state.config.cloudflare?.hasKey);
   if (!hasKey && !state.items.length && !state.pending.size) {
@@ -2276,5 +2289,6 @@ function setView(view) {
   vxOnView(state.ui.view === 'vectors');
   ndOnView(state.ui.view === 'nodes');
   if (typeof videoOnView === 'function') videoOnView(state.ui.view === 'video');
+  if (typeof webOnView === 'function') webOnView(state.ui.view === 'web');
   renderGallery();
 }
