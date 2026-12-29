@@ -1,32 +1,32 @@
-23.12.2026 #246
+28.12.2026 #247
 země|měna|množství|kód|kurz
-Austrálie|dolar|1|AUD|14,886
-Brazílie|real|1|BRL|4,053
-Čína|žen-min-pi|1|CNY|3,419
-Dánsko|koruna|1|DKK|3,273
-EMU|euro|1|EUR|24,470
-Filipíny|peso|100|PHP|35,674
-Hongkong|dolar|1|HKD|2,924
-Indie|rupie|100|INR|24,680
-Indonesie|rupie|1000|IDR|1,244
-Island|koruna|100|ISK|18,019
-Izrael|nový šekel|1|ILS|6,931
-Japonsko|jen|100|JPY|14,164
-Jižní Afrika|rand|1|ZAR|1,288
-Kanada|dolar|1|CAD|15,936
-Korejská republika|won|100|KRW|1,712
-Maďarsko|forint|100|HUF|6,675
-Malajsie|ringgit|1|MYR|5,495
-Mexiko|peso|1|MXN|1,144
-MMF|ZPČ|1|XDR|30,444
-Norsko|koruna|1|NOK|2,302
-Nový Zéland|dolar|1|NZD|12,313
+Austrálie|dolar|1|AUD|14,933
+Brazílie|real|1|BRL|4,044
+Čína|žen-min-pi|1|CNY|3,436
+Dánsko|koruna|1|DKK|3,280
+EMU|euro|1|EUR|24,520
+Filipíny|peso|100|PHP|35,631
+Hongkong|dolar|1|HKD|2,929
+Indie|rupie|100|INR|24,559
+Indonesie|rupie|1000|IDR|1,245
+Island|koruna|100|ISK|18,083
+Izrael|nový šekel|1|ILS|6,907
+Japonsko|jen|100|JPY|14,124
+Jižní Afrika|rand|1|ZAR|1,286
+Kanada|dolar|1|CAD|16,008
+Korejská republika|won|100|KRW|1,715
+Maďarsko|forint|100|HUF|6,700
+Malajsie|ringgit|1|MYR|5,510
+Mexiko|peso|1|MXN|1,151
+MMF|ZPČ|1|XDR|30,511
+Norsko|koruna|1|NOK|2,309
+Nový Zéland|dolar|1|NZD|12,354
 Polsko|zlotý|1|PLN|5,522
-Rumunsko|leu|1|RON|4,575
-Singapur|dolar|1|SGD|17,610
-Švédsko|koruna|1|SEK|2,180
-Švýcarsko|frank|1|CHF|26,459
-Thajsko|baht|100|THB|67,309
-Turecko|lira|100|TRY|44,502
-USA|dolar|1|USD|22,915
-Velká Británie|libra|1|GBP|29,238
+Rumunsko|leu|1|RON|4,584
+Singapur|dolar|1|SGD|17,651
+Švédsko|koruna|1|SEK|2,183
+Švýcarsko|frank|1|CHF|26,553
+Thajsko|baht|100|THB|67,458
+Turecko|lira|100|TRY|44,457
+USA|dolar|1|USD|22,963
+Velká Británie|libra|1|GBP|29,359
