@@ -1,32 +1,32 @@
-29.12.2026 #248
+30.12.2026 #249
 země|měna|množství|kód|kurz
-Austrálie|dolar|1|AUD|14,981
-Brazílie|real|1|BRL|4,054
-Čína|žen-min-pi|1|CNY|3,450
-Dánsko|koruna|1|DKK|3,283
-EMU|euro|1|EUR|24,545
-Filipíny|peso|100|PHP|35,822
-Hongkong|dolar|1|HKD|2,937
-Indie|rupie|100|INR|24,600
-Indonesie|rupie|1000|IDR|1,247
-Island|koruna|100|ISK|18,101
-Izrael|nový šekel|1|ILS|6,937
-Japonsko|jen|100|JPY|14,142
+Austrálie|dolar|1|AUD|14,957
+Brazílie|real|1|BRL|4,074
+Čína|žen-min-pi|1|CNY|3,469
+Dánsko|koruna|1|DKK|3,276
+EMU|euro|1|EUR|24,490
+Filipíny|peso|100|PHP|35,914
+Hongkong|dolar|1|HKD|2,947
+Indie|rupie|100|INR|24,667
+Indonesie|rupie|1000|IDR|1,250
+Island|koruna|100|ISK|18,114
+Izrael|nový šekel|1|ILS|6,954
+Japonsko|jen|100|JPY|14,214
 Jižní Afrika|rand|1|ZAR|1,288
-Kanada|dolar|1|CAD|16,004
-Korejská republika|won|100|KRW|1,729
-Maďarsko|forint|100|HUF|6,718
-Malajsie|ringgit|1|MYR|5,534
-Mexiko|peso|1|MXN|1,157
-MMF|ZPČ|1|XDR|30,563
+Kanada|dolar|1|CAD|16,000
+Korejská republika|won|100|KRW|1,733
+Maďarsko|forint|100|HUF|6,739
+Malajsie|ringgit|1|MYR|5,545
+Mexiko|peso|1|MXN|1,159
+MMF|ZPČ|1|XDR|30,690
 Norsko|koruna|1|NOK|2,305
-Nový Zéland|dolar|1|NZD|12,353
-Polsko|zlotý|1|PLN|5,536
-Rumunsko|leu|1|RON|4,588
-Singapur|dolar|1|SGD|17,702
-Švédsko|koruna|1|SEK|2,184
-Švýcarsko|frank|1|CHF|26,553
-Thajsko|baht|100|THB|67,771
-Turecko|lira|100|TRY|44,543
-USA|dolar|1|USD|23,019
-Velká Británie|libra|1|GBP|29,416
+Nový Zéland|dolar|1|NZD|12,357
+Polsko|zlotý|1|PLN|5,516
+Rumunsko|leu|1|RON|4,577
+Singapur|dolar|1|SGD|17,746
+Švédsko|koruna|1|SEK|2,181
+Švýcarsko|frank|1|CHF|26,590
+Thajsko|baht|100|THB|67,955
+Turecko|lira|100|TRY|44,695
+USA|dolar|1|USD|23,108
+Velká Británie|libra|1|GBP|29,347
